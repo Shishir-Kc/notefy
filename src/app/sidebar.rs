@@ -83,7 +83,10 @@ impl Notefy {
             let label = RichText::new(format!("{}  {name}", icon::VAULT))
                 .size(13.5)
                 .color(p.text);
-            let tip = format!("{}\nClick to open another folder", self.vault.display());
+            let tip = format!(
+                "{}\nClick to open another folder (Ctrl+O)",
+                self.vault.display()
+            );
             // refresh first, so a long vault name gives way to it
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if icon_button(ui, icon::REFRESH, "Rescan folder", false).clicked() {

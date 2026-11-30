@@ -18,6 +18,7 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         "Notes",
         &[
             ("Ctrl+N", "New note"),
+            ("Ctrl+O", "Open another folder"),
             ("Ctrl+S", "Save (autosave is on, too)"),
             ("Ctrl+E", "Reading mode on / off"),
             ("Ctrl+\\", "Show / hide the sidebar"),

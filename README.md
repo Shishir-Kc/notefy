@@ -28,6 +28,7 @@ All of them are listed in Help (? in the sidebar).
 | Key | Action |
 |---|---|
 | Ctrl+N | New note |
+| Ctrl+O | Open another folder |
 | Ctrl+S | Save |
 | Ctrl+Space | Search files and their text (↑↓, Enter, Esc) |
 | Ctrl+F / Alt+Space | Find in this note (Enter / Shift+Enter: next / previous, Esc) |

@@ -734,6 +734,7 @@ impl Notefy {
                 i.consume_key(M::COMMAND, Key::E),
                 i.consume_key(M::COMMAND, Key::F),
                 i.consume_key(M::ALT, Key::Space),
+                i.consume_key(M::COMMAND, Key::O),
             ]
         });
         let [
@@ -750,7 +751,11 @@ impl Notefy {
             read,
             find,
             find_alt,
+            open_folder,
         ] = k;
+        if open_folder {
+            self.pick_vault(ctx);
+        }
         if find_alt {
             // Alt+Space also arrives as a typed space
             ctx.input_mut(|i| {
@@ -944,7 +949,7 @@ impl eframe::App for Notefy {
 const WELCOME: &str = r#"A tiny, fast, **Markdown-first** notes app written in Rust.
 
 ## Shortcuts
-- `Ctrl+N` — new note, `Ctrl+S` — save (autosave is on, too)
+- `Ctrl+N` — new note, `Ctrl+O` — open another folder, `Ctrl+S` — save (autosave is on, too)
 - `Ctrl+Space` — search files and their text, `Ctrl+F` / `Alt+Space` — find in this note
 - `Ctrl+T` / `Ctrl+W` — new / close tab, `Ctrl+Tab` — next tab
 - `Alt+←` / `Alt+→` — back / forward
