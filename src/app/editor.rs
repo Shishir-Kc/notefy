@@ -467,6 +467,17 @@ impl Notefy {
         self.link.last_query = None;
     }
 
+    /// The editor's selection (or cursor) as byte offsets, `from <= to`; the end if never focused.
+    pub(crate) fn cursor_bytes(&self, ctx: &egui::Context) -> (usize, usize) {
+        let at = |c| char_to_byte(&self.buffer, c);
+        egui::text_edit::TextEditState::load(ctx, editor_id())
+            .and_then(|st| st.cursor.char_range())
+            .map_or((self.buffer.len(), self.buffer.len()), |r| {
+                let (x, y) = (r.primary.index.0, r.secondary.index.0);
+                (at(x.min(y)), at(x.max(y)))
+            })
+    }
+
     /// Insert `text` at the editor cursor (replacing any selection), then refocus the editor.
     /// `block` puts it on its own lines, separated by a blank line (needed for tables).
     pub(crate) fn insert_at_cursor(&mut self, ctx: &egui::Context, text: &str, block: bool) {

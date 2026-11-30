@@ -39,6 +39,9 @@ impl Notefy {
                 if icon_button(ui, icon::BOOKMARK, "Bookmarks", on).clicked() {
                     self.side_view = SideView::Bookmarks;
                 }
+                if icon_button(ui, icon::HELP, "Help", self.help.is_some()).clicked() {
+                    self.help = Some(0);
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_space(6.0);
                     if icon_button(ui, icon::SIDEBAR, "Hide sidebar (Ctrl+\\)", false).clicked() {

@@ -26,9 +26,11 @@ cargo clippy           # keep it warning-free
 | `src/app/graph.rs` | Graph view of `[[links]]` (force layout, pan/zoom, click to open), drawn in place of the editor. |
 | `src/app/share.rs` | Share dialog (note or whole vault, link or access code, read-only or editable) and applying cloud events, incl. web edits (taken if our copy is unchanged, else saved as `<name> (web edit).md`). |
 | `src/app/dialogs.rs` | Ctrl+Space search modal, delete confirmation, "New folder" prompt. |
+| `src/app/help.rs` | Help modal (math expression docs) and the "Insert math expression" search. |
 | `src/app/widgets.rs` | Shared widgets: `icon_button`, `truncated` labels. |
 | `src/live.rs` | Markdown → styled `LayoutJob` (no egui widgets), link detection (`link_at`, `link_query`). Pure functions, well tested. |
 | `src/math.rs` | LaTeX formulas (`$…$`, `$$…$$`) → cached textures via RaTeX. `live.rs` hides the source and leaves a gap, `editor.rs` (`draw_formulas`) paints over it. |
+| `src/math_ref.rs` | The math expression list (`assets/math.txt`) and its search. A test typesets every entry. |
 | `src/vault.rs` | Disk side: `scan_dir` (tree + note list), `move_path`, `search_notes`. No UI. |
 | `src/cloud.rs` | Worker thread talking to `backend/`: uploads on save/rename/move/delete, pulls web edits on open, share-link API. Off unless `~/.config/notefy/cloud` (URL, token) exists. No UI. |
 | `src/semantic.rs` | Meaning-based search: EmbeddingGemma (via `fastembed`) on a worker thread, index saved to `<vault>/.notefy/embeddings.bin`. No UI. |

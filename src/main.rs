@@ -6,6 +6,7 @@ mod cloud;
 mod config;
 mod live;
 mod math;
+mod math_ref;
 mod semantic;
 mod theme;
 mod vault;

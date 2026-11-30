@@ -143,6 +143,7 @@ impl Notefy {
         let reading = self.reading();
         let mut pick_image = false;
         let mut share = false;
+        let mut math = false;
         let mut table: Option<(usize, usize)> = None;
 
         ui.horizontal_centered(|ui| {
@@ -213,6 +214,13 @@ impl Notefy {
                                 pick_image = true;
                                 ui.close();
                             }
+                            if ui
+                                .button(format!("{}  Insert math expression", icon::MATH))
+                                .clicked()
+                            {
+                                math = true;
+                                ui.close();
+                            }
                             ui.menu_button(format!("{}  Insert table", icon::TABLE), |ui| {
                                 if let Some(rc) = table_picker(ui, p) {
                                     table = Some(rc);
@@ -269,6 +277,9 @@ impl Notefy {
         }
         if pick_image {
             self.pick_image(&ctx);
+        }
+        if math {
+            self.math_picker = Some(Default::default());
         }
         if share {
             self.open_share();

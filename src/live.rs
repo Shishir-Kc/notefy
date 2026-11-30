@@ -34,6 +34,58 @@ impl Theme {
     }
 }
 
+/// Is byte `at` inside the `$`s of a formula (also an empty `$$` block)?
+pub fn in_math(src: &str, at: usize) -> bool {
+    let (mut off, mut in_code, mut block_end) = (0, false, 0);
+    for line in src.split_inclusive('\n') {
+        let start = off;
+        off += line.len();
+        if start < block_end {
+            continue;
+        }
+        let body = line.trim_start();
+        if body.starts_with("```") {
+            in_code = !in_code;
+            continue;
+        }
+        if in_code {
+            continue;
+        }
+        let open = start + line.len() - body.len() + 2;
+        if body.starts_with("$$")
+            && let Some(len) = src[open..].find("$$")
+        {
+            let close = open + len;
+            let after = src[close + 2..].lines().next().unwrap_or("");
+            if after.trim().is_empty() {
+                if (open..=close).contains(&at) {
+                    return true;
+                }
+                block_end = close + 2;
+                continue;
+            }
+        }
+        let mut i = 0;
+        while let Some(o) = line[i..].find(['$', '`']) {
+            let p = i + o;
+            let rest = &line[p..];
+            i = p + 1;
+            if let Some(code) = rest.strip_prefix('`') {
+                i += code.find('`').map_or(0, |e| e + 1);
+            } else if !line[..p].ends_with('\\')
+                && let Some(m) = math_at(rest)
+            {
+                let d = if m.display { 2 } else { 1 };
+                if (start + p + d..=start + p + m.len - d).contains(&at) {
+                    return true;
+                }
+                i = p + m.len;
+            }
+        }
+    }
+    false
+}
+
 /// A math formula at the start of a text.
 struct MathSrc<'a> {
     tex: &'a str,
@@ -933,6 +985,18 @@ mod tests {
         }
         assert!(math_block_at("$$\nx\n$$  \nnext").is_some());
         assert!(math_block_at("$$x$$ text").is_none());
+    }
+
+    #[test]
+    fn cursor_in_math() {
+        let src = "a $x$ `$y$`\n$$\n\n$$\nb $é$ c\n```\n$z$\n```";
+        let inside: Vec<usize> = (0..=src.len()).filter(|&at| in_math(src, at)).collect();
+        let at = |s: &str| src.find(s).unwrap();
+        let (x, block, e) = (at("x"), at("\n\n$$"), at("é"));
+        assert_eq!(
+            inside,
+            [x, x + 1, block, block + 1, block + 2, e, e + 1, e + 2]
+        );
     }
 
     #[test]

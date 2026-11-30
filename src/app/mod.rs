@@ -5,6 +5,7 @@ mod dialogs;
 mod editor;
 mod graph;
 mod header;
+mod help;
 mod share;
 mod sidebar;
 mod widgets;
@@ -94,6 +95,10 @@ pub(crate) struct Notefy {
     status_at: Instant,
     /// Cloud copy + share links (`None` = no `~/.config/notefy/cloud`).
     cloud: Option<Cloud>,
+    /// Help (`Some` = open), showing this section.
+    help: Option<usize>,
+    /// "Insert math expression" popup (`Some` = open).
+    math_picker: Option<help::MathPicker>,
     /// Share dialog (`Some` = open).
     share: Option<share::ShareDialog>,
 }
@@ -206,6 +211,8 @@ impl Notefy {
             status: String::new(),
             status_at: Instant::now(),
             cloud: None,
+            help: None,
+            math_picker: None,
             share: None,
         };
         app.refresh();
@@ -878,6 +885,8 @@ impl eframe::App for Notefy {
         self.new_folder_dialog(&ctx);
         self.search_popup(&ctx);
         self.share_dialog(&ctx);
+        self.help_dialog(&ctx);
+        self.math_picker(&ctx);
     }
 
     fn on_exit(&mut self) {

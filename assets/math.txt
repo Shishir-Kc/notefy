@@ -1,0 +1,1080 @@
+# Math expressions for Help and "Insert math expression" (src/math_ref.rs).
+# == section, > intro, then LaTeX <tab> description. Every entry is tested to typeset.
+== Basics
+> Write math between $ signs inside a sentence, or between $$ signs for a large centred formula. Letters are variables; commands start with a backslash and take arguments in braces.
+x + y	addition, plus
+x - y	subtraction, minus
+x \times y	multiplication, times
+x \cdot y	multiplication dot
+x \div y	division
+x / y	division slash
+x = y	equals
+x \neq y	not equal
+x \approx y	approximately equal
+x < y	less than
+x > y	greater than
+x \leq y	less than or equal
+x \geq y	greater than or equal
+x \pm y	plus or minus
+x^2	power, squared, superscript
+x^{n+1}	power with several characters, exponent
+x_1	index, subscript
+x_{i,j}	subscript with several characters
+x_i^2	subscript and superscript together
+{}_a^b X	prescript, indices on the left
+x'	prime, derivative
+x''	double prime, second derivative
+n!	factorial
+|x|	absolute value
+50\%	percent
+\infty	infinity
+\text{if } x > 0	words inside math, text
+e^{i\pi} + 1 = 0	euler identity
+a^2 + b^2 = c^2	pythagoras theorem
+x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}	quadratic formula
+E = mc^2	mass energy equivalence, einstein
+\frac{dy}{dx}	derivative
+\frac{\partial f}{\partial x}	partial derivative
+\int_a^b f(x)\,dx	definite integral
+\sum_{i=1}^{n} i = \frac{n(n+1)}{2}	sum of the first n numbers
+\lim_{x \to 0} \frac{\sin x}{x} = 1	limit
+f(x) = \frac{1}{\sigma\sqrt{2\pi}} e^{-\frac{1}{2}\left(\frac{x-\mu}{\sigma}\right)^2}	normal distribution, gaussian
+== Fractions and binomials
+> Fractions take a numerator and a denominator.
+\frac{a}{b}	fraction
+\dfrac{a}{b}	large display fraction
+\tfrac{a}{b}	small text fraction
+\cfrac{1}{a + \cfrac{1}{b}}	continued fraction
+\binom{n}{k}	binomial coefficient, n choose k
+\dbinom{n}{k}	large binomial
+\tbinom{n}{k}	small binomial
+\genfrac{[}{]}{0pt}{}{a}{b}	general fraction with chosen brackets and line width
+{a \over b}	fraction, old tex style
+{a \atop b}	stacked without a line
+{a \above{2pt} b}	fraction with line thickness
+{n \choose k}	binomial, old tex style
+{n \brace k}	stacked in braces, stirling number
+{n \brack k}	stacked in square brackets
+\frac{\frac{a}{b}}{c}	nested fraction
+\left.\frac{df}{dx}\right|_{x=0}	derivative evaluated at a point
+== Roots
+> Square roots, and nth roots with the degree in square brackets.
+\sqrt{x}	square root
+\sqrt[3]{x}	cube root
+\sqrt[n]{x}	nth root
+\sqrt{1 + \sqrt{x}}	nested root
+== Greek letters
+> Lowercase, capital and variant Greek letters.
+\alpha	greek small letter alpha
+\beta	greek small letter beta
+\gamma	greek small letter gamma
+\delta	greek small letter delta
+\epsilon	greek small letter epsilon
+\zeta	greek small letter zeta
+\eta	greek small letter eta
+\theta	greek small letter theta
+\iota	greek small letter iota
+\kappa	greek small letter kappa
+\lambda	greek small letter lambda
+\mu	greek small letter mu
+\nu	greek small letter nu
+\xi	greek small letter xi
+\omicron	greek small letter omicron
+\pi	greek small letter pi
+\rho	greek small letter rho
+\sigma	greek small letter sigma
+\tau	greek small letter tau
+\upsilon	greek small letter upsilon
+\phi	greek small letter phi
+\chi	greek small letter chi
+\psi	greek small letter psi
+\omega	greek small letter omega
+\Alpha	greek capital letter alpha
+\Beta	greek capital letter beta
+\Gamma	greek capital letter gamma
+\Delta	greek capital letter delta
+\Epsilon	greek capital letter epsilon
+\Zeta	greek capital letter zeta
+\Eta	greek capital letter eta
+\Theta	greek capital letter theta
+\Iota	greek capital letter iota
+\Kappa	greek capital letter kappa
+\Lambda	greek capital letter lambda
+\Mu	greek capital letter mu
+\Nu	greek capital letter nu
+\Xi	greek capital letter xi
+\Omicron	greek capital letter omicron
+\Pi	greek capital letter pi
+\Rho	greek capital letter rho
+\Sigma	greek capital letter sigma
+\Tau	greek capital letter tau
+\Upsilon	greek capital letter upsilon
+\Phi	greek capital letter phi
+\Chi	greek capital letter chi
+\Psi	greek capital letter psi
+\Omega	greek capital letter omega
+\digamma	greek small letter digamma, digamma
+\varkappa	greek kappa symbol, varkappa
+\varepsilon	greek small letter epsilon, varepsilon
+\vartheta	greek theta symbol, vartheta
+\varpi	greek pi symbol, varpi
+\varrho	greek rho symbol, varrho
+\varsigma	greek small letter final sigma, varsigma
+\varphi	greek small letter phi, varphi
+\varGamma	italic greek capital letter gamma
+\varDelta	italic greek capital letter delta
+\varTheta	italic greek capital letter theta
+\varLambda	italic greek capital letter lambda
+\varXi	italic greek capital letter xi
+\varPi	italic greek capital letter pi
+\varSigma	italic greek capital letter sigma
+\varUpsilon	italic greek capital letter upsilon
+\varPhi	italic greek capital letter phi
+\varPsi	italic greek capital letter psi
+\varOmega	italic greek capital letter omega
+\thetasym	greek thetasym
+== Sums, products and integrals
+> Big operators. Put the lower limit after _ and the upper one after ^.
+\sum_{i=1}^{n} x_i	sum, summation, sigma
+\prod_{i=1}^{n} x_i	product, pi
+\coprod_{i=1}^{n} X_i	coproduct
+\int f(x)\,dx	integral
+\int\limits_a^b	integral with limits above and below
+\iint_D f\,dA	double integral
+\iiint_V f\,dV	triple integral
+\oint_C f\,ds	contour integral, closed line integral
+\oiint_S f	closed surface integral
+\oiiint_V f	closed volume integral
+\sum\nolimits_{i}^{n}	sum with limits at the side
+\sum_{\substack{0<i<n \\ i \text{ odd}}}	several lines under a sum, substack
+\sum_{\begin{subarray}{l} i\in A \\ j\in B \end{subarray}}	left aligned lines under a sum, subarray
+\bigcup_{i} A_i	big union
+\bigcap_{i} A_i	big intersection
+\coprod	n-ary coproduct, big operator
+\bigvee	n-ary logical or, big operator
+\bigwedge	n-ary logical and, big operator
+\biguplus	n-ary union operator with plus, big operator
+\bigcap	n-ary intersection, big operator
+\bigcup	n-ary union, big operator
+\int	integral, big operator
+\intop	integral, big operator
+\iint	double integral, big operator
+\iiint	triple integral, big operator
+\prod	n-ary product, big operator
+\sum	n-ary summation, big operator
+\bigotimes	n-ary circled times operator, big operator
+\bigoplus	n-ary circled plus operator, big operator
+\bigodot	n-ary circled dot operator, big operator
+\oint	contour integral, big operator
+\oiint	surface integral, big operator
+\oiiint	volume integral, big operator
+\bigsqcup	n-ary square union operator, big operator
+\smallint	integral, big operator
+== Functions and limits
+> Named functions are set upright, with the right spacing.
+\sin x	sine function
+\cos x	cosine function
+\tan x	tangent function
+\cot x	cotangent function
+\sec x	secant function
+\csc x	cosecant function
+\arcsin x	inverse sine function
+\arccos x	inverse cosine function
+\arctan x	inverse tangent function
+\sinh x	hyperbolic sine function
+\cosh x	hyperbolic cosine function
+\tanh x	hyperbolic tangent function
+\coth x	hyperbolic cotangent function
+\log x	logarithm function
+\ln x	natural logarithm function
+\lg x	logarithm base 10 function
+\exp x	exponential function
+\arg x	argument function
+\deg x	degree function
+\det x	determinant function
+\dim x	dimension function
+\gcd(a, b)	greatest common divisor function
+\hom x	homomorphisms function
+\ker x	kernel function
+\Pr(A)	probability function
+\tg x	tangent function
+\ctg x	cotangent function
+\cotg x	cotangent function
+\cosec x	cosecant function
+\arctg x	inverse tangent function
+\arcctg x	inverse cotangent function
+\sh x	hyperbolic sine function
+\ch x	hyperbolic cosine function
+\th x	hyperbolic tangent function
+\cth x	hyperbolic cotangent function
+\log_{2} x	logarithm with a base
+\lim_{x \to a}	limit
+\max_{x \to a}	maximum
+\min_{x \to a}	minimum
+\sup_{x \to a}	supremum
+\inf_{x \to a}	infimum
+\limsup_{x \to a}	limit superior
+\liminf_{x \to a}	limit inferior
+\injlim_{x \to a}	injective limit
+\projlim_{x \to a}	projective limit
+\plim_{x \to a}	probability limit
+\varinjlim_{x \to a}	injective limit with arrow
+\varprojlim_{x \to a}	projective limit with arrow
+\varliminf_{x \to a}	limit inferior, underlined
+\varlimsup_{x \to a}	limit superior, overlined
+\argmax_{x \to a}	argument of the maximum
+\argmin_{x \to a}	argument of the minimum
+\operatorname{name} x	your own function name, operator
+\operatorname*{name}_{x}	your own operator with limits below
+\operatornamewithlimits{name}_{x}	your own operator with limits below
+a \bmod n	modulo, remainder
+a \pmod{n}	modulo in parentheses, congruence
+a \pod{n}	modulo in parentheses without mod
+a \mod n	modulo with wide space
+== Relations
+> Symbols that compare two sides.
+\equiv	identical to, equiv
+\prec	precedes, prec
+\succ	succeeds, succ
+\sim	tilde operator, sim
+\perp	up tack, perp
+\preceq	precedes above single-line equals sign, preceq
+\succeq	succeeds above single-line equals sign, succeq
+\simeq	asymptotically equal to, simeq
+\mid	divides, mid
+\ll	much less-than, ll
+\gg	much greater-than, gg
+\asymp	equivalent to, asymp
+\parallel	parallel to, parallel
+\bowtie	bowtie, bowtie
+\smile	smile, smile
+\sqsubseteq	square image of or equal to, sqsubseteq
+\sqsupseteq	square original of or equal to, sqsupseteq
+\doteq	approaches the limit, doteq
+\frown	frown, frown
+\ni	contains as member, ni
+\propto	proportional to, propto
+\vdash	right tack, vdash
+\dashv	left tack, dashv
+\owns	contains as member, owns
+\nVDash	negated double vertical bar double right turnstile, nVDash
+\vartriangle	white up-pointing triangle, vartriangle
+\leqq	less-than over equal to, leqq
+\leqslant	less-than or slanted equal to, leqslant
+\eqslantless	slanted equal to or less-than, eqslantless
+\lesssim	less-than or equivalent to, lesssim
+\lessapprox	less-than or approximate, lessapprox
+\approxeq	almost equal or equal to, approxeq
+\lll	very much less-than, lll
+\lessgtr	less-than or greater-than, lessgtr
+\lesseqgtr	less-than equal to or greater-than, lesseqgtr
+\lesseqqgtr	less-than above double-line equal above greater-than, lesseqqgtr
+\doteqdot	geometrically equal to, doteqdot
+\risingdotseq	image of or approximately equal to, risingdotseq
+\fallingdotseq	approximately equal to or the image of, fallingdotseq
+\backsim	reversed tilde, backsim
+\backsimeq	reversed tilde equals, backsimeq
+\subseteqq	subset of above equals sign, subseteqq
+\Subset	double subset, Subset
+\sqsubset	square image of, sqsubset
+\preccurlyeq	precedes or equal to, preccurlyeq
+\curlyeqprec	equal to or precedes, curlyeqprec
+\precsim	precedes or equivalent to, precsim
+\precapprox	precedes above almost equal to, precapprox
+\vartriangleleft	normal subgroup of, vartriangleleft
+\trianglelefteq	normal subgroup of or equal to, trianglelefteq
+\vDash	true, vDash
+\Vvdash	triple vertical bar right turnstile, Vvdash
+\smallsmile	smile, smallsmile
+\smallfrown	frown, smallfrown
+\bumpeq	difference between, bumpeq
+\Bumpeq	geometrically equivalent to, Bumpeq
+\geqq	greater-than over equal to, geqq
+\geqslant	greater-than or slanted equal to, geqslant
+\eqslantgtr	slanted equal to or greater-than, eqslantgtr
+\gtrsim	greater-than or equivalent to, gtrsim
+\gtrapprox	greater-than or approximate, gtrapprox
+\ggg	very much greater-than, ggg
+\gtrless	greater-than or less-than, gtrless
+\gtreqless	greater-than equal to or less-than, gtreqless
+\gtreqqless	greater-than above double-line equal above less-than, gtreqqless
+\eqcirc	ring in equal to, eqcirc
+\circeq	ring equal to, circeq
+\triangleq	delta equal to, triangleq
+\thicksim	tilde operator, thicksim
+\thickapprox	almost equal to, thickapprox
+\supseteqq	superset of above equals sign, supseteqq
+\Supset	double superset, Supset
+\sqsupset	square original of, sqsupset
+\succcurlyeq	succeeds or equal to, succcurlyeq
+\curlyeqsucc	equal to or succeeds, curlyeqsucc
+\succsim	succeeds or equivalent to, succsim
+\succapprox	succeeds above almost equal to, succapprox
+\vartriangleright	contains as normal subgroup, vartriangleright
+\trianglerighteq	contains as normal subgroup or equal to, trianglerighteq
+\Vdash	forces, Vdash
+\shortmid	divides, shortmid
+\shortparallel	parallel to, shortparallel
+\between	between, between
+\pitchfork	pitchfork, pitchfork
+\varpropto	proportional to, varpropto
+\blacktriangleleft	black left-pointing triangle, blacktriangleleft
+\therefore	therefore, therefore
+\backepsilon	small contains as member, backepsilon
+\blacktriangleright	black right-pointing triangle, blacktriangleright
+\because	because, because
+\llless	very much less-than, llless
+\gggtr	very much greater-than, gggtr
+\eqsim	minus tilde, eqsim
+\Join	bowtie, Join
+\Doteq	geometrically equal to, Doteq
+\origof	original of, origof
+\imageof	image of, imageof
+\multimap	multimap, multimap
+\approx	almost equal to, approx
+\cong	approximately equal to, cong
+\ge	greater-than or equal to, ge
+\geq	greater-than or equal to, geq
+\gt	greater-than sign, gt
+\in	element of, in
+\subset	subset of, subset
+\supset	superset of, supset
+\subseteq	subset of or equal to, subseteq
+\supseteq	superset of or equal to, supseteq
+\models	true, models
+\le	less-than or equal to, le
+\leq	less-than or equal to, leq
+\lt	less-than sign, lt
+\approxcolon	relation approxcolon
+\approxcoloncolon	relation approxcoloncolon
+\colonapprox	relation colonapprox
+\coloncolon	relation coloncolon
+\coloncolonapprox	relation coloncolonapprox
+\coloncolonequals	relation coloncolonequals
+\coloncolonminus	relation coloncolonminus
+\coloncolonsim	relation coloncolonsim
+\coloneq	relation coloneq
+\coloneqq	relation coloneqq
+\colonequals	relation colonequals
+\colonminus	relation colonminus
+\colonsim	relation colonsim
+\dblcolon	relation dblcolon
+\eqcolon	relation eqcolon
+\eqqcolon	relation eqqcolon
+\equalscolon	relation equalscolon
+\equalscoloncolon	relation equalscoloncolon
+\minuscolon	relation minuscolon
+\minuscoloncolon	relation minuscoloncolon
+\simcolon	relation simcolon
+\simcoloncolon	relation simcoloncolon
+\Colonapprox	relation Colonapprox
+\Coloneq	relation Coloneq
+\Coloneqq	relation Coloneqq
+\Colonsim	relation Colonsim
+\Eqcolon	relation Eqcolon
+\Eqqcolon	relation Eqqcolon
+\ratio	relation ratio
+\vcentcolon	relation vcentcolon
+\ordinarycolon	relation ordinarycolon
+\isin	relation isin
+\sub	relation sub
+\sube	relation sube
+\supe	relation supe
+a \stackrel{!}{=} b	symbol above a relation, stackrel
+a \overset{\text{def}}{=} b	text above a relation, overset
+a \underset{x}{=} b	text below, underset
+a \centernot= b	centred cross-out
+== Negated relations
+> Crossed-out relations. Put \not before any relation to cross it out.
+\not=	cross out the next relation, not
+\nless	not less-than, nless
+\lneq	less-than and single-line not equal to, lneq
+\lneqq	less-than but not equal to, lneqq
+\lnsim	less-than but not equivalent to, lnsim
+\lnapprox	less-than and not approximate, lnapprox
+\nprec	does not precede, nprec
+\npreceq	does not precede or equal, npreceq
+\precnsim	precedes but not equivalent to, precnsim
+\precnapprox	precedes above not almost equal to, precnapprox
+\nsim	not tilde, nsim
+\nmid	does not divide, nmid
+\nvdash	does not prove, nvdash
+\nvDash	not true, nvDash
+\ntriangleleft	not normal subgroup of, ntriangleleft
+\ntrianglelefteq	not normal subgroup of or equal to, ntrianglelefteq
+\subsetneq	subset of with not equal to, subsetneq
+\subsetneqq	subset of above not equal to, subsetneqq
+\ngtr	not greater-than, ngtr
+\gneq	greater-than and single-line not equal to, gneq
+\gneqq	greater-than but not equal to, gneqq
+\gnsim	greater-than but not equivalent to, gnsim
+\gnapprox	greater-than and not approximate, gnapprox
+\nsucc	does not succeed, nsucc
+\nsucceq	does not succeed or equal, nsucceq
+\succnsim	succeeds but not equivalent to, succnsim
+\succnapprox	succeeds above not almost equal to, succnapprox
+\ncong	approximately but not actually equal to, ncong
+\nparallel	not parallel to, nparallel
+\ntriangleright	does not contain as normal subgroup, ntriangleright
+\ntrianglerighteq	does not contain as normal subgroup or equal, ntrianglerighteq
+\supsetneq	superset of with not equal to, supsetneq
+\supsetneqq	superset of above not equal to, supsetneqq
+\nVdash	does not force, nVdash
+\precneqq	precedes above not equal to, precneqq
+\succneqq	succeeds above not equal to, succneqq
+\nsubseteq	neither a subset of nor equal to, nsubseteq
+\nsupseteq	neither a superset of nor equal to, nsupseteq
+\ngeq	neither greater-than nor equal to, ngeq
+\nleq	neither less-than nor equal to, nleq
+\gvertneqq	negated relation gvertneqq
+\lvertneqq	negated relation lvertneqq
+\ngeqq	negated relation ngeqq
+\ngeqslant	negated relation ngeqslant
+\nleqq	negated relation nleqq
+\nleqslant	negated relation nleqslant
+\nshortmid	negated relation nshortmid
+\nshortparallel	negated relation nshortparallel
+\nsubseteqq	negated relation nsubseteqq
+\nsupseteqq	negated relation nsupseteqq
+\varsubsetneq	negated relation varsubsetneq
+\varsubsetneqq	negated relation varsubsetneqq
+\varsupsetneq	negated relation varsupsetneq
+\varsupsetneqq	negated relation varsupsetneqq
+\notin	negated relation notin
+\notni	negated relation notni
+\ne	negated relation ne
+\neq	negated relation neq
+== Arrows
+> Arrows, and stretchy arrows that carry text above and below.
+\longleftarrow	long leftwards arrow, longleftarrow
+\Leftarrow	leftwards double arrow, Leftarrow
+\Longleftarrow	long leftwards double arrow, Longleftarrow
+\longrightarrow	long rightwards arrow, longrightarrow
+\Rightarrow	rightwards double arrow, Rightarrow
+\Longrightarrow	long rightwards double arrow, Longrightarrow
+\leftrightarrow	left right arrow, leftrightarrow
+\longleftrightarrow	long left right arrow, longleftrightarrow
+\Leftrightarrow	left right double arrow, Leftrightarrow
+\Longleftrightarrow	long left right double arrow, Longleftrightarrow
+\mapsto	rightwards arrow from bar, mapsto
+\longmapsto	long rightwards arrow from bar, longmapsto
+\nearrow	north east arrow, nearrow
+\hookleftarrow	leftwards arrow with hook, hookleftarrow
+\hookrightarrow	rightwards arrow with hook, hookrightarrow
+\searrow	south east arrow, searrow
+\leftharpoonup	leftwards harpoon with barb upwards, leftharpoonup
+\rightharpoonup	rightwards harpoon with barb upwards, rightharpoonup
+\swarrow	south west arrow, swarrow
+\leftharpoondown	leftwards harpoon with barb downwards, leftharpoondown
+\rightharpoondown	rightwards harpoon with barb downwards, rightharpoondown
+\nwarrow	north west arrow, nwarrow
+\rightleftharpoons	rightwards harpoon over leftwards harpoon, rightleftharpoons
+\nleftarrow	leftwards arrow with stroke, nleftarrow
+\nrightarrow	rightwards arrow with stroke, nrightarrow
+\nLeftarrow	leftwards double arrow with stroke, nLeftarrow
+\nRightarrow	rightwards double arrow with stroke, nRightarrow
+\nleftrightarrow	left right arrow with stroke, nleftrightarrow
+\nLeftrightarrow	left right double arrow with stroke, nLeftrightarrow
+\dashrightarrow	rightwards dashed arrow, dashrightarrow
+\dashleftarrow	leftwards dashed arrow, dashleftarrow
+\leftleftarrows	leftwards paired arrows, leftleftarrows
+\leftrightarrows	leftwards arrow over rightwards arrow, leftrightarrows
+\Lleftarrow	leftwards triple arrow, Lleftarrow
+\twoheadleftarrow	leftwards two headed arrow, twoheadleftarrow
+\leftarrowtail	leftwards arrow with tail, leftarrowtail
+\looparrowleft	leftwards arrow with loop, looparrowleft
+\leftrightharpoons	leftwards harpoon over rightwards harpoon, leftrightharpoons
+\curvearrowleft	anticlockwise top semicircle arrow, curvearrowleft
+\circlearrowleft	anticlockwise open circle arrow, circlearrowleft
+\Lsh	upwards arrow with tip leftwards, Lsh
+\upuparrows	upwards paired arrows, upuparrows
+\upharpoonleft	upwards harpoon with barb leftwards, upharpoonleft
+\downharpoonleft	downwards harpoon with barb leftwards, downharpoonleft
+\leftrightsquigarrow	left right wave arrow, leftrightsquigarrow
+\rightrightarrows	rightwards paired arrows, rightrightarrows
+\rightleftarrows	rightwards arrow over leftwards arrow, rightleftarrows
+\twoheadrightarrow	rightwards two headed arrow, twoheadrightarrow
+\rightarrowtail	rightwards arrow with tail, rightarrowtail
+\looparrowright	rightwards arrow with loop, looparrowright
+\curvearrowright	clockwise top semicircle arrow, curvearrowright
+\circlearrowright	clockwise open circle arrow, circlearrowright
+\Rsh	upwards arrow with tip rightwards, Rsh
+\downdownarrows	downwards paired arrows, downdownarrows
+\upharpoonright	upwards harpoon with barb rightwards, upharpoonright
+\downharpoonright	downwards harpoon with barb rightwards, downharpoonright
+\rightsquigarrow	rightwards squiggle arrow, rightsquigarrow
+\leadsto	rightwards squiggle arrow, leadsto
+\Rrightarrow	rightwards triple arrow, Rrightarrow
+\restriction	upwards harpoon with barb rightwards, restriction
+\gets	leftwards arrow, gets
+\leftarrow	leftwards arrow, leftarrow
+\rightarrow	rightwards arrow, rightarrow
+\to	rightwards arrow, to
+\uparrow	upwards arrow, uparrow
+\Uparrow	upwards double arrow, Uparrow
+\downarrow	downwards arrow, downarrow
+\Downarrow	downwards double arrow, Downarrow
+\updownarrow	up down arrow, updownarrow
+\Updownarrow	up down double arrow, Updownarrow
+\larr	arrow larr
+\rarr	arrow rarr
+\uarr	arrow uarr
+\darr	arrow darr
+\harr	arrow harr
+\lrarr	arrow lrarr
+\Larr	arrow Larr
+\Rarr	arrow Rarr
+\Uarr	arrow Uarr
+\Darr	arrow Darr
+\Harr	arrow Harr
+\Lrarr	arrow Lrarr
+\lArr	arrow lArr
+\rArr	arrow rArr
+\uArr	arrow uArr
+\dArr	arrow dArr
+\hArr	arrow hArr
+\lrArr	arrow lrArr
+\iff	if and only if, equivalence
+\implies	implies
+\impliedby	implied by
+A \tripledash B	triple dash bond
+A \xLeftarrow[below]{above} B	stretchy arrow with text, xLeftarrow
+A \xLeftrightarrow[below]{above} B	stretchy arrow with text, xLeftrightarrow
+A \xRightarrow[below]{above} B	stretchy arrow with text, xRightarrow
+A \xhookleftarrow[below]{above} B	stretchy arrow with text, xhookleftarrow
+A \xhookrightarrow[below]{above} B	stretchy arrow with text, xhookrightarrow
+A \xleftarrow[below]{above} B	stretchy arrow with text, xleftarrow
+A \xleftequilibrium[below]{above} B	stretchy arrow with text, xleftequilibrium
+A \xleftharpoondown[below]{above} B	stretchy arrow with text, xleftharpoondown
+A \xleftharpoonup[below]{above} B	stretchy arrow with text, xleftharpoonup
+A \xleftrightarrow[below]{above} B	stretchy arrow with text, xleftrightarrow
+A \xleftrightharpoons[below]{above} B	stretchy arrow with text, xleftrightharpoons
+A \xlongequal[below]{above} B	stretchy arrow with text, xlongequal
+A \xmapsto[below]{above} B	stretchy arrow with text, xmapsto
+A \xrightarrow[below]{above} B	stretchy arrow with text, xrightarrow
+A \xrightequilibrium[below]{above} B	stretchy arrow with text, xrightequilibrium
+A \xrightharpoondown[below]{above} B	stretchy arrow with text, xrightharpoondown
+A \xrightharpoonup[below]{above} B	stretchy arrow with text, xrightharpoonup
+A \xrightleftarrows[below]{above} B	stretchy arrow with text, xrightleftarrows
+A \xrightleftharpoons[below]{above} B	stretchy arrow with text, xrightleftharpoons
+A \xtofrom[below]{above} B	stretchy arrow with text, xtofrom
+A \xtwoheadleftarrow[below]{above} B	stretchy arrow with text, xtwoheadleftarrow
+A \xtwoheadrightarrow[below]{above} B	stretchy arrow with text, xtwoheadrightarrow
+== Binary operators
+> Operators that stand between two values.
+\mp	minus-or-plus sign, mp
+\ominus	circled minus, ominus
+\uplus	multiset union, uplus
+\sqcap	square cap, sqcap
+\ast	asterisk operator, ast
+\sqcup	square cup, sqcup
+\bigcirc	large circle, bigcirc
+\bullet	bullet operator, bullet
+\ddagger	double dagger, ddagger
+\wr	wreath product, wr
+\amalg	amalgamation or coproduct, amalg
+\And	ampersand, And
+\unlhd	normal subgroup of or equal to, unlhd
+\unrhd	contains as normal subgroup or equal to, unrhd
+\lessdot	less-than with dot, lessdot
+\gtrdot	greater-than with dot, gtrdot
+\lhd	normal subgroup of, lhd
+\rhd	contains as normal subgroup, rhd
+\dotplus	dot plus, dotplus
+\smallsetminus	set minus, smallsetminus
+\Cap	double intersection, Cap
+\Cup	double union, Cup
+\doublebarwedge	logical and with double overbar, doublebarwedge
+\boxminus	squared minus, boxminus
+\boxplus	squared plus, boxplus
+\divideontimes	division times, divideontimes
+\ltimes	left normal factor semidirect product, ltimes
+\rtimes	right normal factor semidirect product, rtimes
+\leftthreetimes	left semidirect product, leftthreetimes
+\rightthreetimes	right semidirect product, rightthreetimes
+\curlywedge	curly logical and, curlywedge
+\curlyvee	curly logical or, curlyvee
+\circleddash	circled dash, circleddash
+\circledast	circled asterisk operator, circledast
+\centerdot	dot operator, centerdot
+\intercal	intercalate, intercal
+\doublecap	double intersection, doublecap
+\doublecup	double union, doublecup
+\boxtimes	squared times, boxtimes
+\cdot	dot operator, cdot
+\circ	ring operator, circ
+\div	division sign, div
+\pm	plus-minus sign, pm
+\times	multiplication sign, times
+\cap	intersection, cap
+\cup	union, cup
+\setminus	set minus, setminus
+\land	logical and, land
+\lor	logical or, lor
+\wedge	logical and, wedge
+\vee	logical or, vee
+\barwedge	nand, barwedge
+\veebar	xor, veebar
+\odot	circled dot operator, odot
+\oplus	circled plus, oplus
+\otimes	circled times, otimes
+\oslash	circled division slash, oslash
+\circledcirc	circled ring operator, circledcirc
+\boxdot	squared dot operator, boxdot
+\bigtriangleup	white up-pointing triangle, bigtriangleup
+\bigtriangledown	white down-pointing triangle, bigtriangledown
+\dagger	dagger, dagger
+\diamond	diamond operator, diamond
+\star	star operator, star
+\triangleleft	white left-pointing small triangle, triangleleft
+\triangleright	white right-pointing small triangle, triangleright
+\plusmn	plusmn operator
+\sdot	sdot operator
+\minuso	minuso operator
+a \mathbin{\square} b	treat a symbol as a binary operator
+a \mathrel{\square} b	treat a symbol as a relation
+== Brackets and delimiters
+> Use \left and \right to grow brackets with their content, or the \big family for fixed sizes.
+\rmoustache	upper right or lower left curly bracket section, rmoustache
+\lmoustache	upper left or lower right curly bracket section, lmoustache
+\rgroup	mathematical right flattened parenthesis, rgroup
+\lgroup	mathematical left flattened parenthesis, lgroup
+\langle	mathematical left angle bracket, langle
+\lvert	divides, lvert
+\lVert	parallel to, lVert
+\rangle	mathematical right angle bracket, rangle
+\rvert	divides, rvert
+\rVert	parallel to, rVert
+\lbrace	left curly bracket, lbrace
+\rbrace	right curly bracket, rbrace
+\lbrack	left square bracket, lbrack
+\rbrack	right square bracket, rbrack
+\lparen	left parenthesis, lparen
+\rparen	right parenthesis, rparen
+\lfloor	left floor, lfloor
+\rfloor	right floor, rfloor
+\lceil	left ceiling, lceil
+\rceil	right ceiling, rceil
+(x)	parentheses, round brackets
+[x]	square brackets
+\{x\}	curly braces, set
+\langle x \rangle	angle brackets
+\lang x \rang	angle brackets, short form
+\lvert x \rvert	absolute value bars
+\lVert x \rVert	norm, double bars
+\| x \|	norm, double bars
+\lfloor x \rfloor	floor
+\lceil x \rceil	ceiling
+\llbracket x \rrbracket	double square brackets
+\lBrace x \rBrace	double braces
+\ulcorner x \urcorner	upper corners
+\llcorner x \lrcorner	lower corners
+\left( \frac{a}{b} \right)	growing parentheses
+\left[ \frac{a}{b} \right]	growing square brackets
+\left\{ \frac{a}{b} \right\}	growing braces
+\left| \frac{a}{b} \right|	growing bars, absolute value
+\left\| \frac{a}{b} \right\|	growing norm
+\left\langle \frac{a}{b} \right\rangle	growing angle brackets
+\left. \frac{a}{b} \right|	one invisible side
+\left( a \middle| \frac{b}{c} \right)	growing bar in the middle
+\set{x | x > 0}	set
+\Set{x | \frac{x}{2} > 0}	set with growing braces
+\bra{\phi}	quantum bra, dirac
+\ket{\psi}	quantum ket, dirac
+\braket{\phi|\psi}	quantum bracket, dirac
+\Bra{\phi}	growing bra
+\Ket{\psi}	growing ket
+\Braket{\phi|\psi}	growing bracket
+\big( x \big)	big size brackets
+\bigl( x \bigm| y \bigr)	big size left, middle and right brackets
+\Big( x \Big)	Big size brackets
+\Bigl( x \Bigm| y \Bigr)	Big size left, middle and right brackets
+\bigg( x \bigg)	bigg size brackets
+\biggl( x \biggm| y \biggr)	bigg size left, middle and right brackets
+\Bigg( x \Bigg)	Bigg size brackets
+\Biggl( x \Biggm| y \Biggr)	Bigg size left, middle and right brackets
+== Other symbols
+> Letters, sets, logic, suits and everything else.
+\ldotp	full stop, ldotp
+\cdotp	dot operator, cdotp
+\aleph	alef symbol, aleph
+\forall	for all, forall
+\hbar	planck constant over two pi, hbar
+\exists	there exists, exists
+\nabla	nabla, nabla
+\flat	music flat sign, flat
+\ell	script small l, ell
+\natural	music natural sign, natural
+\clubsuit	black club suit, clubsuit
+\wp	script capital p, wp
+\sharp	music sharp sign, sharp
+\diamondsuit	white diamond suit, diamondsuit
+\Re	black-letter capital r, Re
+\heartsuit	white heart suit, heartsuit
+\Im	black-letter capital i, Im
+\spadesuit	black spade suit, spadesuit
+\S	section sign, S
+\P	pilcrow sign, P
+\dag	dagger, dag
+\ddag	double dagger, ddag
+\hslash	planck constant over two pi, hslash
+\triangledown	white down-pointing triangle, triangledown
+\lozenge	lozenge, lozenge
+\circledS	circled latin capital letter s, circledS
+\circledR	registered sign, circledR
+\measuredangle	measured angle, measuredangle
+\nexists	there does not exist, nexists
+\mho	inverted ohm sign, mho
+\Finv	turned capital f, Finv
+\Game	turned sans-serif capital g, Game
+\backprime	reversed prime, backprime
+\blacktriangle	black up-pointing triangle, blacktriangle
+\blacktriangledown	black down-pointing triangle, blacktriangledown
+\blacksquare	black square, blacksquare
+\blacklozenge	black lozenge, blacklozenge
+\bigstar	black star, bigstar
+\sphericalangle	spherical angle, sphericalangle
+\complement	complement, complement
+\eth	latin small letter eth, eth
+\diagup	box drawings light diagonal upper right to lower left, diagup
+\diagdown	box drawings light diagonal upper left to lower right, diagdown
+\square	white square, square
+\Box	white square, Box
+\Diamond	lozenge, Diamond
+\yen	yen sign, yen
+\checkmark	check mark, checkmark
+\beth	bet symbol, beth
+\daleth	dalet symbol, daleth
+\gimel	gimel symbol, gimel
+\angle	angle, angle
+\prime	prime, prime
+\triangle	white up-pointing triangle, triangle
+\neg	not sign, neg
+\lnot	not sign, lnot
+\top	down tack, top
+\bot	up tack, bot
+\emptyset	empty set, emptyset
+\varnothing	empty set, varnothing
+\surd	square root, surd
+\partial	partial differential, partial
+\backslash	reverse solidus, backslash
+\vert	divides, vert
+\Vert	parallel to, Vert
+\mathellipsis	horizontal ellipsis, mathellipsis
+\ldots	horizontal ellipsis, ldots
+\ddots	down right diagonal ellipsis, ddots
+\varvdots	vertical ellipsis, varvdots
+\degree	degree sign, degree
+\pounds	pound sign, pounds
+\mathsterling	pound sign, mathsterling
+\maltese	maltese cross, maltese
+\{	left brace
+\}	right brace
+\%	percent sign
+\#	number sign, hash
+\&	ampersand, and
+\_	underscore
+\$	dollar sign
+\dots	ellipsis, dots
+\cdots	centred dots
+\vdots	vertical dots
+\dotsb	dots between operators
+\dotsc	dots between commas
+\dotsi	dots between integrals
+\dotsm	dots between factors
+\dotso	other dots
+\dotsx	dots
+\colon	colon with punctuation spacing
+\TeX	TeX logo
+\LaTeX	LaTeX logo
+\KaTeX	KaTeX logo
+x \notag	no number for this equation
+x \nonumber	no number for this equation
+\Bbbk	symbol Bbbk
+\Complex	symbol Complex
+\N	symbol N
+\R	symbol R
+\Z	symbol Z
+\Reals	symbol Reals
+\real	symbol real
+\reals	symbol reals
+\natnums	symbol natnums
+\cnums	symbol cnums
+\image	symbol image
+\weierp	symbol weierp
+\alef	symbol alef
+\alefsym	symbol alefsym
+\empty	symbol empty
+\exist	symbol exist
+\infin	symbol infin
+\clubs	symbol clubs
+\diamonds	symbol diamonds
+\hearts	symbol hearts
+\spades	symbol spades
+\bull	symbol bull
+\sect	symbol sect
+\Dagger	symbol Dagger
+\copyright	symbol copyright
+\textcopyright	symbol textcopyright
+\textregistered	symbol textregistered
+\imath	symbol imath
+\jmath	symbol jmath
+\lq	symbol lq
+\rq	symbol rq
+== Accents and decorations
+> Marks over, under and through an expression.
+\hat{x}	hat accent
+\check{x}	check, caron accent
+\breve{x}	breve accent
+\acute{x}	acute accent
+\grave{x}	grave accent
+\tilde{x}	tilde accent
+\bar{x}	bar, mean accent
+\vec{x}	vector arrow accent
+\dot{x}	dot, time derivative accent
+\ddot{x}	two dots, second time derivative accent
+\dddot{x}	three dots accent
+\ddddot{x}	four dots accent
+\mathring{x}	ring accent
+\utilde{x}	tilde below accent
+\widehat{xyz}	wide hat accent
+\widecheck{xyz}	wide check accent
+\widetilde{xyz}	wide tilde accent
+\Overrightarrow{xyz}	over rightarrow, decoration Overrightarrow
+\overbrace{xyz}^{\text{note}}	over brace, decoration overbrace
+\overbracket{xyz}^{\text{note}}	over bracket, decoration overbracket
+\overgroup{xyz}	over group, decoration overgroup
+\overleftarrow{xyz}	over leftarrow, decoration overleftarrow
+\overleftharpoon{xyz}	over leftharpoon, decoration overleftharpoon
+\overleftrightarrow{xyz}	over leftrightarrow, decoration overleftrightarrow
+\overline{xyz}	over line, decoration overline
+\overlinesegment{xyz}	over linesegment, decoration overlinesegment
+\overrightarrow{xyz}	over rightarrow, decoration overrightarrow
+\overrightharpoon{xyz}	over rightharpoon, decoration overrightharpoon
+\underbar{xyz}	under bar, decoration underbar
+\underbrace{xyz}_{\text{note}}	under brace, decoration underbrace
+\underbracket{xyz}_{\text{note}}	under bracket, decoration underbracket
+\undergroup{xyz}	under group, decoration undergroup
+\underleftarrow{xyz}	under leftarrow, decoration underleftarrow
+\underleftrightarrow{xyz}	under leftrightarrow, decoration underleftrightarrow
+\underline{xyz}	under line, decoration underline
+\underlinesegment{xyz}	under linesegment, decoration underlinesegment
+\underrightarrow{xyz}	under rightarrow, decoration underrightarrow
+\cancel{x}	strike through, cancel
+\bcancel{x}	backwards strike through
+\xcancel{x}	crossed out
+\sout{xyz}	horizontal strike through
+\slashed{D}	feynman slash
+\boxed{x = 1}	box around an answer
+\fbox{text}	box around text
+\phase{-78^\circ}	phasor angle
+\angl{n}	actuarial angle
+a_{\angln}	actuarial angle n
+\pmb{x}	poor man's bold
+== Matrices and environments
+> Rows end with \\ and cells are separated by &. These are inserted as a $$ block.
+\begin{matrix} a & b \\ c & d \end{matrix}	matrix without brackets
+\begin{pmatrix} a & b \\ c & d \end{pmatrix}	matrix in parentheses
+\begin{bmatrix} a & b \\ c & d \end{bmatrix}	matrix in square brackets
+\begin{Bmatrix} a & b \\ c & d \end{Bmatrix}	matrix in braces
+\begin{vmatrix} a & b \\ c & d \end{vmatrix}	determinant, matrix in bars
+\begin{Vmatrix} a & b \\ c & d \end{Vmatrix}	matrix in double bars
+\begin{smallmatrix} a & b \\ c & d \end{smallmatrix}	small matrix for text
+\begin{matrix*}[r] -1 & 0 \\ 10 & 2 \end{matrix*}	matrix with cell alignment
+\begin{pmatrix*}[r] -1 & 0 \\ 10 & 2 \end{pmatrix*}	pmatrix with cell alignment
+\begin{bmatrix*}[r] -1 & 0 \\ 10 & 2 \end{bmatrix*}	bmatrix with cell alignment
+\begin{Bmatrix*}[r] -1 & 0 \\ 10 & 2 \end{Bmatrix*}	Bmatrix with cell alignment
+\begin{vmatrix*}[r] -1 & 0 \\ 10 & 2 \end{vmatrix*}	vmatrix with cell alignment
+\begin{Vmatrix*}[r] -1 & 0 \\ 10 & 2 \end{Vmatrix*}	Vmatrix with cell alignment
+\begin{pmatrix} a_{11} & \cdots & a_{1n} \\ \vdots & \ddots & \vdots \\ a_{m1} & \cdots & a_{mn} \end{pmatrix}	general m by n matrix with dots
+\begin{bmatrix} x \\ y \\ z \end{bmatrix}	column vector
+\begin{bmatrix} 1 & 0 & 0 \\ 0 & 1 & 0 \\ 0 & 0 & 1 \end{bmatrix}	identity matrix 3 by 3
+\begin{array}{c|c} a & b \\ \hline c & d \end{array}	array with lines
+\begin{array}{cc} a & b \\ \hdashline c & d \end{array}	array with dashed line
+\begin{darray}{cc} \frac{a}{b} & c \end{darray}	array in display size
+\begin{cases} x & x \geq 0 \\ -x & x < 0 \end{cases}	cases, piecewise function
+\begin{dcases} \frac{x}{2} & x \geq 0 \\ -x & x < 0 \end{dcases}	large cases
+\begin{rcases} a \\ b \end{rcases} = c	cases with the brace on the right
+\begin{drcases} a \\ b \end{drcases} = c	large cases with the brace on the right
+\begin{aligned} a &= b + c \\ &= d \end{aligned}	equations aligned at the equals sign
+\begin{align} a &= b + c \\ &= d \end{align}	aligned numbered equations
+\begin{align*} a &= b + c \\ &= d \end{align*}	aligned equations without numbers
+\begin{split} a &= b \\ &= c \end{split}	one equation split over lines
+\begin{gathered} a = b \\ c = d + e \end{gathered}	centred lines
+\begin{gather} a = b \\ c = d \end{gather}	centred numbered equations
+\begin{gather*} a = b \\ c = d \end{gather*}	centred equations without numbers
+\begin{alignat}{2} a &= b &\quad c &= d \end{alignat}	several alignment points
+\begin{alignat*}{2} a &= b &\quad c &= d \end{alignat*}	several alignment points without numbers
+\begin{alignedat}{2} a &= b &\quad c &= d \end{alignedat}	several alignment points inside an equation
+\begin{equation} a = b \end{equation}	numbered equation
+\begin{equation*} a = b \end{equation*}	equation without number
+\begin{CD} A @>f>> B \\ @VgVV @VVhV \\ C @>>k> D \end{CD}	commutative diagram
+x = 1 \tag{1}	equation number
+x = 1 \tag*{note}	equation label without parentheses
+== Fonts and styles
+> Alphabets, sizes and colours.
+\mathbb{ABC}	blackboard bold, double struck, number sets font
+\mathbf{ABC}	bold font
+\mathcal{ABC}	calligraphic font
+\mathfrak{ABC}	fraktur, gothic font
+\mathit{ABC}	italic font
+\mathnormal{ABC}	normal math italic font
+\mathrm{ABC}	roman, upright font
+\mathscr{ABC}	script font
+\mathsf{ABC}	sans serif font
+\mathsfit{ABC}	sans serif italic font
+\mathtt{ABC}	typewriter, monospace font
+\boldsymbol{ABC}	bold symbol font
+\bm{ABC}	bold symbol font
+\bold{ABC}	bold font
+\Bbb{ABC}	blackboard bold font
+\frak{ABC}	fraktur font
+\text{word}	text in math, text
+\textrm{word}	text in math, textrm
+\textbf{word}	text in math, textbf
+\textit{word}	text in math, textit
+\textsf{word}	text in math, textsf
+\texttt{word}	text in math, texttt
+\textnormal{word}	text in math, textnormal
+\textmd{word}	text in math, textmd
+\textup{word}	text in math, textup
+\textsl{word}	text in math, textsl
+\textsc{word}	text in math, textsc
+\emph{word}	text in math, emph
+\hbox{word}	text in math, hbox
+{\rm ABC}	font switch rm
+{\bf ABC}	font switch bf
+{\it ABC}	font switch it
+{\sf ABC}	font switch sf
+{\tt ABC}	font switch tt
+{\cal ABC}	font switch cal
+{\displaystyle \frac{a}{b}}	style size displaystyle
+{\textstyle \frac{a}{b}}	style size textstyle
+{\scriptstyle \frac{a}{b}}	style size scriptstyle
+{\scriptscriptstyle \frac{a}{b}}	style size scriptscriptstyle
+{\tiny x}	size tiny
+{\sixptsize x}	size sixptsize
+{\scriptsize x}	size scriptsize
+{\footnotesize x}	size footnotesize
+{\small x}	size small
+{\normalsize x}	size normalsize
+{\large x}	size large
+{\Large x}	size Large
+{\LARGE x}	size LARGE
+{\huge x}	size huge
+{\Huge x}	size Huge
+\color{red} x + y	colour of everything that follows
+\textcolor{red}{x}	coloured expression
+\textcolor{#228B22}{x}	colour by hex code
+\colorbox{yellow}{word}	coloured background
+\fcolorbox{red}{yellow}{word}	coloured background with border
+\blue{x}	colour blue
+\red{x}	colour red
+\green{x}	colour green
+\orange{x}	colour orange
+\purple{x}	colour purple
+\pink{x}	colour pink
+\gray{x}	colour gray
+== Spacing and layout
+> Fine-tune distances, invisible parts and positions.
+a\,b	thin space
+a\:b	medium space
+a\;b	thick space
+a\!b	negative thin space
+a\ b	normal space
+a~b	non-breaking space
+a\>b	medium space
+a \quad b	space quad
+a \qquad b	space qquad
+a \enspace b	space enspace
+a \enskip b	space enskip
+a \thinspace b	space thinspace
+a \medspace b	space medspace
+a \thickspace b	space thickspace
+a \negthinspace b	space negthinspace
+a \negmedspace b	space negmedspace
+a \negthickspace b	space negthickspace
+a \space b	space space
+a \nobreakspace b	space nobreakspace
+a \hspace{1cm} b	space of a given width
+a \kern{1em} b	space of a given width, kern
+a \hskip{1em} b	space of a given width, hskip
+a \mkern{18mu} b	space in math units
+a \mskip{18mu} b	space in math units
+a \phantom{xyz} b	invisible expression that keeps its space
+a \hphantom{xyz} b	invisible, keeps only the width
+\vphantom{\frac{a}{b}} x	invisible, keeps only the height
+\smash{\frac{a}{b}}	ignore the height
+\mathstrut x	height of a parenthesis
+\mathllap{x} y	overlap to the left
+\mathrlap{x} y	overlap to the right
+\mathclap{x} y	overlap on both sides
+\llap{x} y	text overlap to the left
+\rlap{x} y	text overlap to the right
+\clap{x} y	text overlap on both sides
+\raisebox{0.5em}{word}	raise text
+\vcenter{x}	centre vertically
+\rule{2em}{0.4pt}	line, filled box
+a \\ b	new line
+a \newline b	new line
+\mathop{x}_{y}	treat as a big operator
+\mathord{x}	treat as an ordinary symbol
+\mathopen{x}	treat as an opening bracket
+\mathclose{x}	treat as a closing bracket
+\mathpunct{x}	treat as punctuation
+\mathinner{x}	treat as an inner expression
+\mathchoice{a}{b}{c}{d}	different content per style
+\href{https://example.com}{x}	link
+\url{https://example.com}	web address
+\verb|a_b|	verbatim code
+\char"3B1	character by its code
+== Chemistry and units
+> Chemical formulas with \ce and physical units with \pu (mhchem).
+\ce{H2O}	chemical formula, water
+\ce{SO4^2-}	ion with charge
+\ce{2H2 + O2 -> 2H2O}	chemical reaction
+\ce{A <=> B}	equilibrium reaction
+\ce{^{227}_{90}Th+}	isotope
+\ce{CO2 ^}	gas given off
+\ce{BaSO4 v}	precipitate
+\ce{A ->[above][below] B}	reaction arrow with text
+\ce{CH3-CH2=CH2}	chemical bonds
+\pu{123 kJ//mol}	physical unit
+\pu{1.2e3 m/s}	number with unit
+== Text accents
+> Accents on letters inside \text{…}.
+\text{\'{a}}	text accent acute
+\text{\`{a}}	text accent grave
+\text{\^{a}}	text accent circumflex
+\text{\~{a}}	text accent tilde
+\text{\={a}}	text accent macron
+\text{\.{a}}	text accent dot above
+\text{\"{a}}	text accent diaeresis, umlaut
+\text{\u{a}}	text accent breve
+\text{\r{a}}	text accent ring
+\text{\H{a}}	text accent double acute
+\text{\v{a}}	text accent caron
+\text{\c{a}}	text accent cedilla
+\text{\textcircled{a}}	text accent circled
+\text{\aa}	text letter aa
+\text{\AA}	text letter AA
+\text{\ae}	text letter ae
+\text{\AE}	text letter AE
+\text{\oe}	text letter oe
+\text{\OE}	text letter OE
+\text{\o}	text letter o
+\text{\O}	text letter O
+\text{\ss}	text letter ss
+\text{\i}	text letter i
+\text{\j}	text letter j
+== Proof trees
+> Inference rules, inside a prooftree environment.
+\begin{prooftree} \AxiomC{A} \UnaryInfC{B} \end{prooftree}	one premise
+\begin{prooftree} \AxiomC{A} \AxiomC{B} \BinaryInfC{C} \end{prooftree}	two premises
+\begin{prooftree} \AxiomC{A} \AxiomC{B} \AxiomC{C} \TrinaryInfC{D} \end{prooftree}	three premises
+\begin{prooftree} \AxiomC{A} \AxiomC{B} \AxiomC{C} \AxiomC{D} \QuaternaryInfC{E} \end{prooftree}	four premises
+\begin{prooftree} \AxiomC{A} \AxiomC{B} \AxiomC{C} \AxiomC{D} \AxiomC{E} \QuinaryInfC{F} \end{prooftree}	five premises
+\begin{prooftree} \AxiomC{A} \RightLabel{rule} \UnaryInfC{B} \end{prooftree}	rule name on the right
+\begin{prooftree} \AxiomC{A} \LeftLabel{rule} \UnaryInfC{B} \end{prooftree}	rule name on the left
+\begin{prooftree} \AxiomC{A} \dashedLine \UnaryInfC{B} \end{prooftree}	dashed line
+\begin{prooftree} \AxiomC{A} \noLine \UnaryInfC{B} \end{prooftree}	no line
