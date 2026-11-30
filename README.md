@@ -23,6 +23,8 @@ cargo run --release -- ~/notes # or point it at any folder
 - Autosave (1s idle); rename by editing the title (Enter or click away, Esc reverts)
 
 ## Shortcuts
+All of them are listed in Help (? in the sidebar).
+
 | Key | Action |
 |---|---|
 | Ctrl+N | New note |

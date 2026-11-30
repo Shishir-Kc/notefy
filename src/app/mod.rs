@@ -106,7 +106,7 @@ pub(crate) struct Notefy {
     status_at: Instant,
     /// Cloud copy + share links (`None` = no `~/.config/notefy/cloud`).
     cloud: Option<Cloud>,
-    /// Help (`Some` = open), showing this section.
+    /// Help (`Some` = open), showing this page.
     help: Option<usize>,
     /// "Insert math expression" popup (`Some` = open).
     math_picker: Option<help::MathPicker>,
@@ -715,6 +715,7 @@ impl Notefy {
     }
 
     /// Global keyboard shortcuts (consumed before any widget sees them).
+    /// Also list them in Help (`help::SHORTCUTS`) and the README.
     fn shortcuts(&mut self, ctx: &egui::Context) {
         use egui::Modifiers as M;
         let ctrl_shift = M::COMMAND | M::SHIFT;

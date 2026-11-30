@@ -1,4 +1,4 @@
-//! Help (documentation of every math expression) and the "Insert math expression" search.
+//! Help (shortcuts, documentation of every math expression) and the "Insert math expression" search.
 
 use super::widgets::{fit_width, truncated};
 use super::*;
@@ -11,6 +11,114 @@ use eframe::egui::{self, Color32, FontId, Key, RichText};
 
 /// Height of one expression row.
 const ROW: f32 = 58.0;
+
+/// Help's shortcuts page: groups of (keys, what they do).
+const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
+    (
+        "Notes",
+        &[
+            ("Ctrl+N", "New note"),
+            ("Ctrl+S", "Save (autosave is on, too)"),
+            ("Ctrl+E", "Reading mode on / off"),
+            ("Ctrl+\\", "Show / hide the sidebar"),
+        ],
+    ),
+    (
+        "Search",
+        &[
+            ("Ctrl+Space", "Search all notes and their text"),
+            ("Ctrl+F", "Find in this note"),
+            (
+                "Alt+Space",
+                "Find in this note (if your desktop doesn't use it)",
+            ),
+            ("Enter / Shift+Enter", "Find: next / previous match"),
+            ("↑ / ↓", "Search lists: choose"),
+            ("Enter", "Search lists: open or insert"),
+            ("Esc", "Close the search, popup or dialog"),
+        ],
+    ),
+    (
+        "Tabs and history",
+        &[
+            ("Ctrl+T / Ctrl+W", "New tab / close tab"),
+            ("Ctrl+Tab / Ctrl+Shift+Tab", "Next / previous tab"),
+            ("Alt+← / Alt+→", "Back / forward"),
+            ("Middle-click a tab", "Close it"),
+            ("Ctrl+click or middle-click a note", "Open it in a new tab"),
+        ],
+    ),
+    (
+        "Writing",
+        &[
+            ("Ctrl+Z", "Undo"),
+            ("Ctrl+Shift+Z / Ctrl+Y", "Redo"),
+            ("Ctrl+C / Ctrl+X / Ctrl+V", "Copy / cut / paste"),
+            ("Ctrl+A", "Select all"),
+            ("Shift+arrows", "Select"),
+            ("Ctrl+← / Ctrl+→", "One word left / right"),
+            ("Home / End", "Start / end of the line"),
+            ("Ctrl+Home / Ctrl+End", "Start / end of the note"),
+            ("Ctrl+Backspace / Ctrl+Delete", "Delete a word"),
+            ("Ctrl+U / Ctrl+K", "Delete to the start / end of the line"),
+            ("Esc", "Leave the text (click it to type again)"),
+        ],
+    ),
+    (
+        "Links and title",
+        &[
+            ("[[", "Suggest notes to link"),
+            ("↑ / ↓, Enter or Tab", "Suggestions: choose, insert"),
+            ("Click a link", "Open the note in a new tab"),
+            ("Ctrl+click a [[link]]", "Preview the note"),
+            ("Ctrl+click a [text](url)", "Open it in the browser"),
+            (
+                "Enter / Esc in the title",
+                "Rename the note / keep the name",
+            ),
+        ],
+    ),
+    (
+        "View",
+        &[
+            ("Ctrl++ / Ctrl+-", "Zoom in / out"),
+            ("Ctrl+0", "Normal size"),
+            ("Scroll / drag in the graph", "Zoom / move"),
+        ],
+    ),
+];
+
+/// Pages of Help: the shortcuts, then each math section.
+fn page_title(page: usize) -> &'static str {
+    match page.checked_sub(1) {
+        None => "Shortcuts",
+        Some(i) => SECTIONS[i].title,
+    }
+}
+
+fn shortcuts_page(ui: &mut egui::Ui) {
+    let p = &crate::theme::DARK;
+    for (group, keys) in SHORTCUTS {
+        ui.add_space(6.0);
+        ui.label(RichText::new(*group).strong().color(p.link));
+        ui.add_space(2.0);
+        for (key, what) in *keys {
+            ui.horizontal(|ui| {
+                let w = ui.available_width();
+                for (text, color, share) in [(key, p.text, 0.45), (what, p.muted, 0.55)] {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2((w - 8.0) * share, 22.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.add(egui::Label::new(RichText::new(*text).color(color)).wrap());
+                        },
+                    );
+                }
+            });
+        }
+    }
+}
 
 /// Open "Insert math expression" popup.
 #[derive(Default)]
@@ -25,7 +133,7 @@ pub(crate) struct MathPicker {
 }
 
 impl Notefy {
-    /// Help modal; `self.help` is the shown section.
+    /// Help modal; `self.help` is the shown page (see `page_title`).
     pub(crate) fn help_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut shown) = self.help else { return };
         let p = self.pal();
@@ -63,11 +171,14 @@ impl Notefy {
                 let wide = w > 560.0;
                 if !wide {
                     egui::ComboBox::from_id_salt("help-section")
-                        .selected_text(format!("Math Expression: {}", SECTIONS[shown].title))
+                        .selected_text(page_title(shown))
                         .width(w)
                         .show_ui(ui, |ui| {
-                            for (i, s) in SECTIONS.iter().enumerate() {
-                                ui.selectable_value(&mut shown, i, s.title);
+                            for i in 0..=SECTIONS.len() {
+                                if i == 1 {
+                                    ui.label(RichText::new("Math Expression").color(p.link));
+                                }
+                                ui.selectable_value(&mut shown, i, page_title(i));
                             }
                         });
                 }
@@ -75,23 +186,39 @@ impl Notefy {
                     if wide {
                         ui.vertical(|ui| {
                             ui.set_width(210.0);
-                            ui.label(RichText::new("Math Expression").strong().color(p.link));
-                            ui.add_space(4.0);
                             egui::ScrollArea::vertical()
                                 .id_salt("help-nav")
                                 .max_height(h)
                                 .min_scrolled_height(h)
                                 .show(ui, |ui| {
-                                    for (i, s) in SECTIONS.iter().enumerate() {
-                                        ui.selectable_value(&mut shown, i, s.title);
+                                    for i in 0..=SECTIONS.len() {
+                                        if i == 1 {
+                                            ui.add_space(8.0);
+                                            ui.label(
+                                                RichText::new("Math Expression")
+                                                    .strong()
+                                                    .color(p.link),
+                                            );
+                                        }
+                                        ui.selectable_value(&mut shown, i, page_title(i));
                                     }
                                 });
                         });
                         ui.add_space(8.0);
                     }
                     ui.vertical(|ui| {
-                        let s = &SECTIONS[shown];
-                        ui.label(RichText::new(s.title).size(18.0).strong());
+                        ui.label(RichText::new(page_title(shown)).size(18.0).strong());
+                        let Some(i) = shown.checked_sub(1) else {
+                            let h = (h - 40.0).max(ROW);
+                            egui::ScrollArea::vertical()
+                                .id_salt("help-shortcuts")
+                                .max_height(h)
+                                .min_scrolled_height(h)
+                                .auto_shrink(false)
+                                .show(ui, shortcuts_page);
+                            return;
+                        };
+                        let s = &SECTIONS[i];
                         ui.label(RichText::new(s.intro).size(13.0).color(p.muted));
                         ui.add_space(8.0);
                         let h = (h - 60.0).max(ROW);
