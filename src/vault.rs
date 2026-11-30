@@ -5,11 +5,17 @@ use std::{
     fs,
     ops::Range,
     path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        mpsc::{Receiver, channel},
+    },
+    thread,
+    time::{Duration, Instant},
 };
 
 pub(crate) struct Note {
     pub(crate) path: PathBuf,
-    /// Path relative to the vault, without `.md` (used for wikilinks).
+    /// Path relative to the vault with `/`s, without `.md` (used for wikilinks).
     pub(crate) name: String,
 }
 
@@ -21,6 +27,9 @@ pub(crate) struct Dir {
     pub(crate) dirs: Vec<Dir>,
     pub(crate) files: Vec<PathBuf>,
 }
+
+/// Vault folder added PDFs are copied to.
+pub(crate) const SOURCE_DIR: &str = "Source";
 
 pub(crate) const SKIP_DIRS: &[&str] = &["node_modules", "target"];
 
@@ -47,6 +56,11 @@ pub(crate) fn scan_dir(root: &Path, dir: &Path, notes: &mut Vec<Note>) -> Option
                 continue;
             }
             if let Some(child) = scan_dir(root, &path, notes) {
+                // only PDFs in it: the Source popup shows those
+                let empty = child.dirs.is_empty() && child.files.is_empty();
+                if empty && dir == root && fname == SOURCE_DIR {
+                    continue;
+                }
                 node.dirs.push(child);
             }
         } else if path
@@ -55,7 +69,9 @@ pub(crate) fn scan_dir(root: &Path, dir: &Path, notes: &mut Vec<Note>) -> Option
         {
             let rel = path.strip_prefix(root).unwrap_or(&path).with_extension("");
             notes.push(Note {
-                name: rel.to_string_lossy().into_owned(),
+                name: rel
+                    .to_string_lossy()
+                    .replace(std::path::MAIN_SEPARATOR, "/"),
                 path: path.clone(),
             });
             node.files.push(path);
@@ -65,6 +81,235 @@ pub(crate) fn scan_dir(root: &Path, dir: &Path, notes: &mut Vec<Note>) -> Option
     node.files
         .sort_by_key(|f| f.to_string_lossy().to_lowercase());
     Some(node)
+}
+
+pub(crate) fn is_pdf(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("pdf"))
+}
+
+/// Does a link point to a PDF file (not one on the web)?
+pub(crate) fn is_pdf_link(target: &str) -> bool {
+    !target.contains("://") && is_pdf(Path::new(link_path(target)))
+}
+
+fn is_md(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("md"))
+}
+
+/// Does a `[text](target)` link point to a note file (not one on the web)?
+pub(crate) fn is_note_link(target: &str) -> bool {
+    !target.contains("://") && is_md(Path::new(link_path(target)))
+}
+
+/// The note a `[text](target)` link in a note in `dir` means, existing or not. `None` = it
+/// can't be one (outside the vault, hidden, …).
+pub(crate) fn linked_note(vault: &Path, dir: &Path, target: &str) -> Option<PathBuf> {
+    let raw = link_path(target);
+    let decoded = percent_decode(raw);
+    let bases = [dir.join(raw), dir.join(&decoded), vault.join(&decoded)];
+    let found = bases
+        .iter()
+        .filter_map(|p| inside(vault, p))
+        .find(|p| p.is_file());
+    found.or_else(|| inside(vault, &dir.join(&decoded)))
+}
+
+/// Where a missing `[[target]]` linked from a note in `dir` is created: next to that note, or
+/// in the folder it names (those start at the vault, see `find_note`).
+pub(crate) fn new_note_path(vault: &Path, dir: &Path, target: &str) -> Option<PathBuf> {
+    let t = target.trim().trim_end_matches(".md").trim_end();
+    let base = if t.contains('/') { vault } else { dir };
+    inside(vault, &base.join(format!("{t}.md")))
+}
+
+/// `path` as in the file tree, if a note can be shown there.
+fn inside(vault: &Path, path: &Path) -> Option<PathBuf> {
+    let path = tidy(path);
+    let rel = path.strip_prefix(tidy(vault)).ok()?;
+    let shown = |c: std::path::Component| match c {
+        std::path::Component::Normal(n) => {
+            let n = n.to_string_lossy();
+            !n.starts_with('.') && !n.contains('\\')
+        }
+        _ => false,
+    };
+    (is_md(rel) && rel.components().all(shown)).then(|| vault.join(rel))
+}
+
+/// Make an empty note and its folders; one that is there already is left alone.
+pub(crate) fn create_note(path: &Path) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+    {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        other => other.map(drop),
+    }
+}
+
+/// A link target without `<>` and `#page=2`.
+fn link_path(target: &str) -> &str {
+    let t = target.trim().trim_start_matches('<').trim_end_matches('>');
+    match t.rsplit_once('#') {
+        Some((file, _)) if is_pdf(Path::new(file)) || is_md(Path::new(file)) => file,
+        _ => t,
+    }
+}
+
+/// The PDF a link in a note in `dir` means: relative to the note, else to the vault, else by
+/// its bare name anywhere in the vault.
+pub(crate) fn find_pdf(vault: &Path, dir: &Path, target: &str) -> Option<PathBuf> {
+    let raw = link_path(target);
+    let decoded = percent_decode(raw);
+    for t in [raw, &decoded] {
+        for base in [dir, vault] {
+            let p = tidy(&base.join(t));
+            if is_pdf(&p) && p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    let name = Path::new(&decoded).file_name()?;
+    let bare = Path::new(&decoded).components().count() == 1;
+    vault_files(vault)
+        .into_iter()
+        .find(|f| bare && is_pdf(f) && f.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+}
+
+/// Does the file name contain `query`, whatever the case?
+pub(crate) fn name_has(path: &Path, query: &str) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    name.to_lowercase().contains(&query.trim().to_lowercase())
+}
+
+/// The vault's PDFs whose name contains `query`, by name.
+pub(crate) fn find_pdfs(vault: &Path, query: &str) -> Vec<PathBuf> {
+    let mut out = vault_files(vault);
+    out.retain(|f| is_pdf(f) && name_has(f, query));
+    out.sort_by_key(|f| f.file_name().map(|n| n.to_string_lossy().to_lowercase()));
+    out
+}
+
+/// Copy the PDF `src` into the vault's `Source` folder, never over another file. One that is
+/// in the vault already stays where it is.
+pub(crate) fn add_source(vault: &Path, src: &Path) -> Result<PathBuf, String> {
+    if !is_pdf(src) {
+        return Err("Only PDF files can be added".into());
+    }
+    let real = |p: &Path| p.canonicalize().ok();
+    if let (Some(v), Some(s)) = (real(vault), real(src))
+        && let Ok(rel) = s.strip_prefix(v)
+    {
+        return Ok(vault.join(rel));
+    }
+    let dir = vault.join(SOURCE_DIR);
+    let failed = |e| format!("Adding the PDF failed: {e}");
+    fs::create_dir_all(&dir).map_err(failed)?;
+    let mut dest = dir.join(src.file_name().unwrap_or_default());
+    let mut i = 1;
+    while dest.exists() {
+        dest = dir.join(format!("{} {i}.pdf", stem(src)));
+        i += 1;
+    }
+    if let Err(e) = fs::copy(src, &dest) {
+        let _ = fs::remove_file(&dest); // half a copy
+        return Err(failed(e));
+    }
+    Ok(dest)
+}
+
+/// `path` with `a/..` taken out, so it equals the path in the file tree.
+fn tidy(path: &Path) -> PathBuf {
+    use std::path::Component as C;
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match (c, out.components().next_back()) {
+            (C::ParentDir, Some(C::Normal(_))) => {
+                out.pop();
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// `My%20file` → `My file`; anything that isn't valid stays as it is.
+fn percent_decode(s: &str) -> String {
+    let (b, mut out, mut i) = (s.as_bytes(), vec![], 0);
+    while i < b.len() {
+        let hex = |k: usize| b.get(k).and_then(|c| (*c as char).to_digit(16));
+        match (b[i], hex(i + 1), hex(i + 2)) {
+            (b'%', Some(h), Some(l)) => {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+            }
+            (c, ..) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| s.to_string())
+}
+
+/// Folders, notes and PDFs under `dir`: what the file tree and the Source popup show, sorted.
+fn listing(dir: &Path) -> Vec<PathBuf> {
+    let mut out = vec![];
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || SKIP_DIRS.contains(&name.as_str()) {
+            continue;
+        }
+        let path = e.path();
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            out.extend(listing(&path));
+            out.push(path);
+        } else if is_pdf(&path)
+            || path
+                .extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("md"))
+        {
+            out.push(path);
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Watch the folder in `vault` (which can be changed): the receiver gets a message, followed by
+/// a `wake` call, when files (looked at `every` so often) were added, removed or renamed. Also once at the start.
+// shortcut: reads the folder again and again; use the system's file events if vaults get too big for that
+pub(crate) fn watch(
+    vault: Arc<Mutex<PathBuf>>,
+    every: Duration,
+    wake: impl Fn() + Send + 'static,
+) -> Receiver<()> {
+    let (tx, rx) = channel();
+    thread::spawn(move || {
+        let mut last = None;
+        loop {
+            let dir = vault.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let start = Instant::now();
+            let now = Some(listing(&dir));
+            let took = start.elapsed();
+            if now != last {
+                last = now;
+                if tx.send(()).is_err() {
+                    return;
+                }
+                wake();
+            }
+            // a huge or slow folder: stay under 5% of the time
+            thread::sleep(every.max(took * 20));
+        }
+    });
+    rx
 }
 
 /// Every file in the vault (notes and attachments), skipping hidden and `SKIP_DIRS` folders.
@@ -109,7 +354,7 @@ pub(crate) fn wikilink(notes: &[Note], path: &Path) -> String {
         .iter()
         .any(|n| n.path != path && stem(&n.path).eq_ignore_ascii_case(&name));
     match notes.iter().find(|n| n.path == path) {
-        Some(n) if clash => format!("[[{}|{name}]]", n.name.replace('\\', "/")),
+        Some(n) if clash => format!("[[{}|{name}]]", n.name),
         _ => format!("[[{name}]]"),
     }
 }
@@ -273,6 +518,150 @@ pub(crate) fn is_subsequence(needle: &str, hay: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watch_reports_changes() {
+        let v = std::env::temp_dir().join(format!("notefy-watch-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&v);
+        fs::create_dir_all(v.join("sub")).unwrap();
+        fs::create_dir_all(v.join(".notefy")).unwrap();
+        let before = listing(&v);
+        // text, hidden files and other kinds change nothing that is shown
+        for f in ["sub/pic.png", ".notefy/x.md", ".a.md.swp"] {
+            fs::write(v.join(f), "").unwrap();
+        }
+        assert_eq!(listing(&v), before);
+
+        let vault = Arc::new(Mutex::new(v.clone()));
+        let rx = watch(vault.clone(), Duration::from_millis(20), || {});
+        let wait = || rx.recv_timeout(Duration::from_secs(10));
+        wait().unwrap(); // the start
+        for f in ["new.md", "sub/new.PDF"] {
+            fs::write(v.join(f), "").unwrap();
+            wait().unwrap();
+        }
+        fs::write(v.join("new.md"), "other text").unwrap();
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+        fs::remove_file(v.join("new.md")).unwrap();
+        wait().unwrap();
+        *vault.lock().unwrap() = v.join("sub"); // another vault
+        wait().unwrap();
+        fs::remove_dir_all(&v).unwrap();
+    }
+
+    #[test]
+    fn missing_notes_go_next_to_the_linking_one() {
+        let v = std::env::temp_dir().join(format!("notefy-newnote-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&v);
+        let dir = v.join("sub");
+        fs::create_dir_all(&dir).unwrap();
+        let new = |t: &str| new_note_path(&v, &dir, t);
+        assert_eq!(new("New ü"), Some(dir.join("New ü.md")));
+        assert_eq!(new(" New.md "), Some(dir.join("New.md")));
+        assert_eq!(new("v1.2"), Some(dir.join("v1.2.md")));
+        assert_eq!(new("other/New"), Some(v.join("other/New.md"))); // like find_note
+        for bad in [
+            "",
+            ".md",
+            "../../x",
+            "/etc/x",
+            "a/../../x",
+            ".hidden",
+            ".git/x",
+            "a\\b",
+        ] {
+            assert_eq!(new(bad), None, "{bad}");
+        }
+
+        fs::write(v.join("top.md"), "").unwrap();
+        fs::write(dir.join("has%20it.md"), "").unwrap();
+        let linked = |t: &str| linked_note(&v, &dir, t);
+        assert_eq!(linked("New%20one.md"), Some(dir.join("New one.md")));
+        assert_eq!(
+            linked("<deep/New one.md>"),
+            Some(dir.join("deep/New one.md"))
+        );
+        assert_eq!(linked("../top.md#part"), Some(v.join("top.md")));
+        assert_eq!(linked("top.md"), Some(v.join("top.md"))); // there, from the vault
+        assert_eq!(linked("has%20it.md"), Some(dir.join("has%20it.md"))); // literal name wins
+        assert_eq!(linked("../../x.md"), None);
+        assert!(is_note_link("a.md#x") && !is_note_link("https://a/b.md") && !is_note_link("a"));
+
+        let note = dir.join("deep/n.md");
+        create_note(&note).unwrap();
+        fs::write(&note, "text").unwrap();
+        create_note(&note).unwrap(); // never over a file
+        assert_eq!(fs::read_to_string(&note).unwrap(), "text");
+        fs::remove_dir_all(&v).unwrap();
+    }
+
+    #[test]
+    fn pdf_links() {
+        for yes in ["a.pdf", "x/My File.PDF", "<a b.pdf>", "a.pdf#page=2"] {
+            assert!(is_pdf_link(yes), "{yes}");
+        }
+        for no in ["https://x.y/a.pdf", "a.md", "Note", "pdf", "#a"] {
+            assert!(!is_pdf_link(no), "{no}");
+        }
+        let v = std::env::temp_dir().join(format!("notefy-pdf-{}", std::process::id()));
+        fs::create_dir_all(v.join("sub/docs")).unwrap();
+        for f in ["top.pdf", "sub/docs/My ü.pdf", "sub/50%25.pdf", "note.md"] {
+            fs::write(v.join(f), "").unwrap();
+        }
+        let find = |t: &str| find_pdf(&v, &v.join("sub"), t);
+        assert_eq!(find("../top.pdf"), Some(v.join("top.pdf")));
+        assert_eq!(find("top.pdf#page=2"), Some(v.join("top.pdf")));
+        for t in [
+            "docs/My%20%C3%BC.pdf",
+            "<docs/My ü.pdf>",
+            "sub/docs/My ü.pdf",
+            "my ü.pdf",
+        ] {
+            assert_eq!(find(t), Some(v.join("sub/docs/My ü.pdf")), "{t}");
+        }
+        assert_eq!(find("50%25.pdf"), Some(v.join("sub/50%25.pdf"))); // literal name wins
+        assert_eq!(find("other/top.pdf"), None);
+        assert_eq!(find("missing.pdf"), None);
+        assert_eq!(percent_decode("a%2"), "a%2");
+
+        // adding: copied, never over another file; one in the vault stays where it is
+        let out = v.with_extension("outside");
+        fs::create_dir_all(&out).unwrap();
+        fs::write(out.join("New.pdf"), "1").unwrap();
+        let source = v.join(SOURCE_DIR);
+        assert_eq!(
+            add_source(&v, &out.join("New.pdf")),
+            Ok(source.join("New.pdf"))
+        );
+        assert_eq!(
+            add_source(&v, &out.join("New.pdf")),
+            Ok(source.join("New 1.pdf"))
+        );
+        assert_eq!(fs::read_to_string(source.join("New.pdf")).unwrap(), "1");
+        assert_eq!(add_source(&v, &v.join("top.pdf")), Ok(v.join("top.pdf")));
+        assert!(add_source(&v, &v.join("note.md")).is_err());
+        assert!(add_source(&v, &out.join("missing.pdf")).is_err());
+        assert!(!source.join("missing.pdf").exists());
+        assert_eq!(find("New.pdf"), Some(source.join("New.pdf"))); // linked by name
+        let names = |q: &str| -> Vec<_> {
+            let found = find_pdfs(&v, q).into_iter();
+            found.map(|f| stem(&f)).collect()
+        };
+        assert_eq!(names(" new"), ["New 1", "New"]);
+        assert_eq!(names("").len(), 5);
+
+        // the tree shows notes only; Source appears once it holds one
+        let tree = || scan_dir(&v, &v, &mut vec![]).unwrap();
+        let dirs = || -> Vec<_> { tree().dirs.into_iter().map(|d| d.name).collect() };
+        assert_eq!(
+            (tree().files, dirs()),
+            (vec![v.join("note.md")], vec!["sub".to_string()])
+        );
+        fs::write(source.join("n.md"), "").unwrap();
+        assert_eq!(dirs(), ["Source", "sub"]);
+        fs::remove_dir_all(&out).unwrap();
+        fs::remove_dir_all(&v).unwrap();
+    }
 
     #[test]
     fn relative_paths() {

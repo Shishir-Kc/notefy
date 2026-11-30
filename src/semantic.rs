@@ -141,7 +141,7 @@ fn run(
 fn cache_dir() -> PathBuf {
     std::env::var("XDG_CACHE_HOME")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| Path::new(&std::env::var("HOME").unwrap_or_default()).join(".cache"))
+        .unwrap_or_else(|_| crate::config::home().join(".cache"))
         .join("notefy/models")
 }
 

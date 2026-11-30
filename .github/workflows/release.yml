@@ -1,0 +1,53 @@
+# Builds Notefy for Linux and Windows and publishes it: push a tag like v0.1.0.
+# install.sh / install.ps1 download from the latest release, so keep the file names.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04 # the oldest that works: ONNX Runtime needs glibc 2.38; the build runs on 2.39 and newer
+            file: notefy-linux-x86_64.tar.gz
+          - os: windows-latest
+            file: notefy-windows-x86_64.zip
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      # else installed copies would see every start as out of date and update forever
+      - if: runner.os == 'Linux' # Windows checks out with CRLF, which -x would not match
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - run: rustup update stable --no-self-update && rustup default stable
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev libwayland-dev libxkbcommon-dev
+      - if: runner.os == 'Linux'
+        run: cargo test --release --locked
+      - run: cargo build --release --locked
+      - if: runner.os == 'Linux'
+        run: tar czf ${{ matrix.file }} -C target/release notefy -C "$PWD/assets" logo.png
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive target/release/notefy.exe, assets/logo.ico ${{ matrix.file }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.file }}
+          path: ${{ matrix.file }}
+          if-no-files-found: error
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - run: sha256sum notefy-* > SHA256SUMS
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" notefy-* SHA256SUMS --repo "$GITHUB_REPOSITORY" --title "Notefy $GITHUB_REF_NAME" --generate-notes

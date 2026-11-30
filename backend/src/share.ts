@@ -3,23 +3,23 @@
 import { Marked } from "marked";
 import { bucket, cleanPath, encodePath, sameSecret } from "./b2.ts";
 
-/** One share link. `path` "" = the whole vault; `code` "" = anyone with the link can open it;
+/** One share link of `user`'s vault. `path` "" = the whole vault; `code` "" = anyone with the link can open it;
  *  `expires` = unix seconds when the link stops working, 0 = never. */
-type Share = { vault: string; path: string; edit: boolean; code: string; expires: number };
+type Share = { user: string; vault: string; path: string; edit: boolean; code: string; expires: number };
 
 /** True once a link's expiry time has passed (KV deletes it too, but only eventually). */
 const expired = (s: Share) => !!s.expires && s.expires * 1000 <= Date.now();
 
 const kvKey = (id: string) => `share:${id}`;
-const ID_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"; // 64: no modulo bias
+export const ID_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"; // 64: no modulo bias
 const CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 32, no look-alikes (0/O, 1/I)
 
-function random(len: number, chars: string): string {
+export function random(len: number, chars: string): string {
 	return Array.from(crypto.getRandomValues(new Uint8Array(len)), (b) => chars[b % chars.length]).join("");
 }
 
-/** App API (already authorized): create, list and delete share links. */
-export async function shares(request: Request, env: Env, url: URL): Promise<Response> {
+/** App API (already authorized): create, list and delete `user`'s share links. */
+export async function shares(request: Request, env: Env, user: string, url: URL): Promise<Response> {
 	if (url.pathname === "/shares" && request.method === "POST") {
 		const b = await request.json<Record<string, unknown>>().catch(() => null);
 		const vault = typeof b?.vault === "string" && !b.vault.includes("/") ? cleanPath(b.vault) : null;
@@ -30,6 +30,7 @@ export async function shares(request: Request, env: Env, url: URL): Promise<Resp
 		if (typeof ttl !== "number" || !Number.isSafeInteger(ttl) || (ttl !== 0 && ttl < 60))
 			return new Response("expires_in must be 0 or at least 60 seconds", { status: 400 });
 		const share: Share = {
+			user,
 			vault,
 			path,
 			edit: b.edit === true,
@@ -44,18 +45,21 @@ export async function shares(request: Request, env: Env, url: URL): Promise<Resp
 	}
 	if (url.pathname === "/shares" && request.method === "GET") {
 		const vault = url.searchParams.get("vault");
+		// shortcut: reads every user's links and keeps this user's; put the user in the key once there are thousands
 		const out = [];
 		let cursor: string | undefined;
 		do {
 			const page = await env.SHARES.list<Share>({ prefix: "share:", cursor });
 			for (const k of page.keys)
-				if (k.metadata && !expired(k.metadata) && (!vault || k.metadata.vault === vault)) out.push({ id: k.name.slice("share:".length), ...k.metadata });
+				if (k.metadata?.user === user && !expired(k.metadata) && (!vault || k.metadata.vault === vault)) out.push({ id: k.name.slice("share:".length), ...k.metadata });
 			cursor = page.list_complete ? undefined : page.cursor;
 		} while (cursor);
 		return Response.json(out);
 	}
 	const id = url.pathname.slice("/shares/".length);
 	if (id && request.method === "DELETE") {
+		const { metadata } = await env.SHARES.getWithMetadata<Share>(kvKey(id));
+		if (metadata && metadata.user !== user) return new Response("not found", { status: 404 });
 		await env.SHARES.delete(kvKey(id));
 		return new Response(null, { status: 204 });
 	}
@@ -94,7 +98,8 @@ export async function viewer(request: Request, env: Env, url: URL): Promise<Resp
 	if (rel !== "" && (!cleanPath(rel) || rel.split("/").some((s) => s.startsWith(".")))) return notFound();
 	if (share.path && rel !== "" && rel !== share.path) return notFound();
 	const file = share.path || rel; // "" = the vault's start page
-	const key = `${share.vault}/${file}`;
+	const root = `${share.user}/${share.vault}/`;
+	const key = root + file;
 	const b2 = bucket(env);
 
 	if (file && !file.toLowerCase().endsWith(".md")) {
@@ -127,8 +132,8 @@ export async function viewer(request: Request, env: Env, url: URL): Promise<Resp
 
 	const notes = share.path
 		? []
-		: (await b2.list(`${share.vault}/`))
-				.map((k) => k.slice(share.vault.length + 1))
+		: (await b2.list(root))
+				.map((k) => k.slice(root.length))
 				.filter((r) => r.toLowerCase().endsWith(".md") && !r.split("/").some((s) => s.startsWith(".")));
 	const side = share.path ? "" : sidebar(share.vault, notes, id, file);
 	if (!file) return page(200, share.vault, side, "", `<p class="muted">Choose a note on the left.</p>`);
@@ -176,7 +181,7 @@ export const esc = (s: string) =>
 	s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 const stem = (p: string) => p.split("/").pop()!.replace(/\.md$/i, "");
 
-async function sha256(s: string): Promise<string> {
+export async function sha256(s: string): Promise<string> {
 	const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
 	return Array.from(new Uint8Array(h), (b) => b.toString(16).padStart(2, "0")).join("");
 }

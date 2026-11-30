@@ -5,7 +5,23 @@
 A fast, Obsidian-inspired Markdown notes app written in Rust (egui/eframe).
 Dark theme: charcoal black with milky-white text.
 
-## Run
+## Install
+
+Linux (64-bit Intel/AMD):
+
+```sh
+curl -fsSL https://notefy.shishirkhatri.com.np/install.sh | sh
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://notefy.shishirkhatri.com.np/install.ps1 | iex
+```
+
+When there is a new version, Notefy asks at launch whether to update now or later; it runs from the next start.
+
+## Run from source
 
 ```sh
 cargo run --release            # vault defaults to ~/Notefy
@@ -15,12 +31,13 @@ cargo run --release -- ~/notes # or point it at any folder
 ## Features
 - **Obsidian-style layout**: sidebar (files / search / bookmarks), browser-style tabs, back/forward + breadcrumb bar, editable inline title, word count in the corner
 - **Vault**: open any folder (vault name at the bottom-left) — scanned recursively into a collapsible tree; remembered in `~/.config/notefy/vault`
-- **File tree**: new note / new folder (next to the open note), A→Z / Z→A sort, graph view of `[[linked]]` notes, collapse/expand all, drag & drop to move, hover trash to delete; Ctrl+click or middle-click a note to open it in a new tab
+- **File tree**: new note / new folder (next to the open note), A→Z / Z→A sort, graph view of `[[linked]]` notes, collapse/expand all, drag & drop to move, hover trash to delete; Ctrl+click, middle-click or drag a note onto `+` to open it in a new tab
 - **Tabs**: each tab has its own back/forward history; `+` opens an empty tab; middle-click or × closes
 - **Live preview editor**: Markdown is styled in place as you type; line markers (`#`, `>`) only show on the line you are editing, inline ones (`**`, links, math) only where the cursor is
 - **Math**: LaTeX between `$…$` (in text) or `$$…$$` (own lines), typeset in place; click a formula to edit it. ⋯ → Insert math expression searches 1,000+ expressions (or takes your own LaTeX); Help (? in the sidebar) documents them
-- `[[Wiki links]]`: type `[[` for note suggestions (↑↓, Enter/Tab, Esc); click a link to open it in a new tab (creates it if missing), Ctrl+click to preview it; Ctrl+click `[text](url)` opens the browser
+- `[[Wiki links]]`: type `[[` for note suggestions (↑↓, Enter/Tab, Esc); click a link to open it in a new tab (a missing note is created next to the one linking it; `[[Folder/Note]]` starts at the vault), `[text](note.md)` does the same, Ctrl+click to preview it; Ctrl+click `[text](url)` opens the browser
 - **Reading mode** (book icon above a note, Ctrl+E, per tab): the note is read-only and fully rendered; clicking any link opens it in a new tab, Ctrl+click previews it
+- **PDFs**: the Source popup (PDF icon in the sidebar) copies them into `Source/` and finds them by name, as does Ctrl+Space; click one, or a `[[file.pdf]]` / `[text](file.pdf)` link, to read it beside the note, each PDF in a tab of its own; drag the edge to resize, Ctrl+scroll to zoom, right-drag to move, left-drag and Ctrl+C to copy text
 - **Bookmarks**: bookmark icon above a note; listed in the sidebar's bookmarks view
 - Autosave (1s idle); rename by editing the title (Enter or click away, Esc reverts)
 
@@ -36,8 +53,10 @@ All of them are listed in Help (? in the sidebar).
 | Ctrl+F / Alt+Space | Find in this note (Enter / Shift+Enter: next / previous, Esc) |
 | Ctrl+T / Ctrl+W | New tab / close tab |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
+| Alt+1 … Alt+9 | Go to that tab: a PDF's with the mouse on the PDFs, a note's elsewhere or after typing |
 | Alt+← / Alt+→ | Back / forward |
 | Ctrl+\\ | Show / hide sidebar |
+| Ctrl+P | Show / hide PDFs (Source popup if none is open) |
 | Ctrl+E | Toggle reading mode |
 
 ## Font

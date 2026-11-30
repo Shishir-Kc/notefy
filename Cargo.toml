@@ -1,6 +1,6 @@
 [package]
 name = "notefy"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2024"
 
 [dependencies]
@@ -16,3 +16,4 @@ ratex-types = "0.1.16"
 # cloud sync + share links; both already built for fastembed's model download
 serde_json = "1"
 ureq = "3"
+hayro = "0.9"

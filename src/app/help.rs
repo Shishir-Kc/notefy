@@ -22,6 +22,7 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Ctrl+S", "Save (autosave is on, too)"),
             ("Ctrl+E", "Reading mode on / off"),
             ("Ctrl+\\", "Show / hide the sidebar"),
+            ("Ctrl+P", "Show / hide the PDFs"),
         ],
     ),
     (
@@ -44,9 +45,17 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Ctrl+T / Ctrl+W", "New tab / close tab"),
             ("Ctrl+Tab / Ctrl+Shift+Tab", "Next / previous tab"),
+            (
+                "Alt+1 … Alt+9",
+                "Go to that tab (of the PDFs with the mouse on them)",
+            ),
             ("Alt+← / Alt+→", "Back / forward"),
             ("Middle-click a tab", "Close it"),
+            ("Ctrl+scroll over a PDF", "Zoom it"),
+            ("Right-drag a PDF", "Move it"),
+            ("Drag over a PDF, Ctrl+C", "Select and copy its text"),
             ("Ctrl+click or middle-click a note", "Open it in a new tab"),
+            ("Drag a note onto +", "Open it in a new tab"),
         ],
     ),
     (

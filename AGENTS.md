@@ -25,6 +25,9 @@ cargo clippy           # keep it warning-free
 | `src/app/sidebar.rs` | View switcher (files/search/bookmarks), tree toolbar, file tree with drag-and-drop, bookmarks list, vault switcher. |
 | `src/app/graph.rs` | Graph view of `[[links]]` (force layout, pan/zoom, click to open), drawn in place of the editor. |
 | `src/app/share.rs` | Share dialog (note or whole vault, link or access code, read-only or editable) and applying cloud events, incl. web edits (taken if our copy is unchanged, else saved as `<name> (web edit).md`). |
+| `src/app/source.rs` | Source popup: the vault's PDFs by name, adding one (copied to `<vault>/Source/`). PDFs are never in the file tree. |
+| `src/app/pdf_pane.rs` | PDF pane beside the note: tabs, scroll, zoom, right-drag, text selection; asks `pdf.rs` for one visible page at a time. |
+| `src/app/invite.rs` | Invitation code dialog (turns the cloud on); its entry points show only while the cloud is off. |
 | `src/app/dialogs.rs` | Ctrl+Space search modal, delete confirmation, "New folder" prompt. |
 | `src/app/find.rs` | Find bar (Ctrl+F / Alt+Space) for the open note. |
 | `src/app/help.rs` | Help modal (shortcuts, math expression docs) and the "Insert math expression" search. |
@@ -32,11 +35,15 @@ cargo clippy           # keep it warning-free
 | `src/live.rs` | Markdown → styled `LayoutJob` (no egui widgets), link detection (`link_at`, `link_query`). Pure functions, well tested. |
 | `src/math.rs` | LaTeX formulas (`$…$`, `$$…$$`) → cached textures via RaTeX. `live.rs` hides the source and leaves a gap, `editor.rs` (`draw_formulas`) paints over it. |
 | `src/math_ref.rs` | The math expression list (`assets/math.txt`) and its search. A test typesets every entry. |
-| `src/vault.rs` | Disk side: `scan_dir` (tree + note list), `move_path`, `search_notes`. No UI. |
-| `src/cloud.rs` | Worker thread talking to `backend/`: uploads on save/rename/move/delete, pulls web edits on open, share-link API. Off unless `~/.config/notefy/cloud` (URL, token) exists. No UI. |
+| `src/vault.rs` | Disk side: `scan_dir` (tree + note list), `watch` (files changed from outside), `move_path`, `search_notes`. No UI. |
+| `src/cloud.rs` | Worker thread talking to `backend/`: uploads on save/rename/move/delete, pulls web edits on open, share-link API. Off until `redeem` swaps an invitation code for `~/.config/notefy/cloud` (token + API addresses, 0600). No UI. |
+| `src/pdf.rs` | Opens a PDF, draws its pages and reads their text (hayro) on a worker thread. No UI. |
+| `src/app/updates.rs` | Update popup: now / later, then a card in the corner with the progress; the end is told there or by the desktop. `NOTEFY_UPDATE_DEMO=1` shows it in any build (downloads for real, installs nothing). |
+| `src/update.rs` | Auto-update (installed copies only): finds and downloads a newer release, runs the bundled install script on it. The tag must match the version in `Cargo.toml`. No UI. |
 | `src/semantic.rs` | Meaning-based search: EmbeddingGemma (via `fastembed`) on a worker thread, index saved to `<vault>/.notefy/embeddings.bin`. No UI. |
 | `src/theme.rs` | Palette (`DARK`: `bg` page, `panel` sidebar/tab strip, `surface` hover), egui style, bundled fonts, `icon::*` (Codicons from the Nerd Font). |
-| `backend/` | Cloudflare Worker (TypeScript): vault files in Backblaze B2 at `<vault>/<path>` (`b2.ts`), share links in KV + the public viewer, server-rendered with no scripts (`share.ts`); routes in the `index.ts` header. `npm test`, `npm run check`, `npm run deploy`. |
+| `backend/` | Cloudflare Worker (TypeScript): invitation codes and per-user tokens in D1, hashes only (`auth.ts`); vault files in Backblaze B2 at `<user>/<vault>/<path>` (`b2.ts`), B2 keys never leave the Worker, share links in KV + the public viewer, server-rendered with no scripts (`share.ts`); routes in the `index.ts` header. `npm test`, `npm run check`, `npm run deploy`, `notefy-invite` = `npm run invite` (make codes). |
+| `.github/workflows/release.yml`, `assets/install.*` | A pushed tag `v*` builds Linux + Windows and publishes a GitHub release; the install scripts (served by the Worker) download the latest one. |
 | `src/config.rs` | Tiny files in `$XDG_CONFIG_HOME/notefy/` (vault path, recent searches, bookmarks, flags). |
 
 UI submodules each add `impl Notefy { ... }` blocks, so all state is `self.<field>`.
@@ -49,7 +56,7 @@ Keep that pattern: new UI piece → new file in `src/app/`, methods on `Notefy`.
   drift. The `layout_preserves_text` test guards this; extend it when adding syntax.
 - **Reveal rules:** line markers (`#`, `>`, …) show on the cursor's line (`reveal`); inline ones
   (bold, code, links, math…) only when the cursor/selection touches them (`cursor`, bytes). Clicking a collapsed link opens
-  it; clicking one the cursor is already in just edits it (`editor()` click handler).
+  it (judged at the press, which moves the cursor there); clicking one the cursor was already in just edits it (`editor()` click handler).
   Reading mode (`Tab::reading`) disables both reveals and hands the `TextEdit` a `&str`
   (read-only buffer), so clicks still give a cursor for link hit-testing.
 - **Char vs byte offsets:** egui cursors are char indices, Rust string slicing is bytes.

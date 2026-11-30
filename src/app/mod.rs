@@ -7,8 +7,12 @@ mod find;
 mod graph;
 mod header;
 mod help;
+mod invite;
+mod pdf_pane;
 mod share;
 mod sidebar;
+mod source;
+mod updates;
 mod widgets;
 
 use crate::{
@@ -25,7 +29,10 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
-    sync::mpsc::{Receiver, TryRecvError, channel},
+    sync::{
+        Arc, Mutex,
+        mpsc::{Receiver, TryRecvError, channel},
+    },
     time::{Duration, Instant},
 };
 
@@ -33,6 +40,8 @@ use std::{
 const NARROW: f32 = 620.0;
 /// How long a status message stays in the bottom-right corner.
 const STATUS_SECS: u64 = 4;
+/// How often to look for files added, removed or renamed outside of Notefy.
+const RESCAN: Duration = Duration::from_secs(2);
 /// Wait this long after launch before loading the embedding model, so the window shows first.
 const INDEX_DELAY: Duration = Duration::from_secs(2);
 
@@ -87,8 +96,12 @@ pub(crate) struct Notefy {
     graph: Option<Graph>,
     /// When to start the background indexing after launch (`None` = started).
     index_at: Option<Instant>,
-    /// Wikilink clicked in the editor, opened in a new tab after the frame.
-    pending_link: Option<String>,
+    /// Note link clicked in the editor (and is it a `[[wikilink]]`?), opened in a new tab after
+    /// the frame.
+    pending_link: Option<(String, bool)>,
+    /// Link the mouse was pressed on and the editor's cursor before that: the press puts the
+    /// cursor into the link.
+    pressed_link: Option<(crate::live::LinkHit, egui::text_edit::TextEditState)>,
     /// Last cursor (or selection) in each note that was typed in.
     cursors: HashMap<PathBuf, egui::text::CCursorRange>,
     /// Note the editor's cursor currently belongs to.
@@ -104,12 +117,35 @@ pub(crate) struct Notefy {
     /// Transient message for the status corner, and when it was set.
     status: String,
     status_at: Instant,
-    /// Cloud copy + share links (`None` = no `~/.config/notefy/cloud`).
+    /// Cloud copy + share links (`None` = no invitation code accepted yet).
     cloud: Option<Cloud>,
     /// Help (`Some` = open), showing this page.
     help: Option<usize>,
     /// "Insert math expression" popup (`Some` = open).
     math_picker: Option<help::MathPicker>,
+    /// Invitation code dialog (`Some` = open).
+    invite: Option<invite::InviteDialog>,
+    /// Source popup (`Some` = open).
+    source: Option<source::SourceDialog>,
+    /// PDFs in the tabs to the right of the note (empty = pane closed) and the one shown.
+    pdfs: Vec<pdf_pane::PdfPane>,
+    pdf_at: usize,
+    /// The last PDF, just closed: still seen while the pane slides shut.
+    pdf_leaving: Option<pdf_pane::PdfPane>,
+    /// The PDF pane is hidden, its tabs stay open.
+    pdf_hidden: bool,
+    /// The mouse is at the PDFs and the user isn't typing: Alt+number switches their tabs.
+    pdf_focus: bool,
+    /// The folder being watched for added, removed or renamed files, and where those are
+    /// reported (`None` in tests).
+    watched: Arc<Mutex<PathBuf>>,
+    changes: Option<Receiver<()>>,
+    /// The tag of a newer release arrives here.
+    newer: Option<Receiver<String>>,
+    /// Where the note is drawn, between the sidebar and the PDFs.
+    page: egui::Rect,
+    /// Update popup (`Some` = open).
+    update: Option<updates::UpdateDialog>,
     /// Share dialog (`Some` = open).
     share: Option<share::ShareDialog>,
 }
@@ -161,8 +197,13 @@ impl Notefy {
         apply_theme(&cc.egui_ctx);
         let mut app = Self::with_vault(vault);
         app.index_at = Some(Instant::now() + INDEX_DELAY);
+        app.start_cloud(&cc.egui_ctx);
+        app.check_update(&cc.egui_ctx);
         let ctx = cc.egui_ctx.clone();
-        app.cloud = Cloud::from_config(move || ctx.request_repaint());
+        *app.watched.lock().unwrap_or_else(|e| e.into_inner()) = app.vault.clone();
+        app.changes = Some(watch(app.watched.clone(), RESCAN, move || {
+            ctx.request_repaint()
+        }));
         if let Some(cur) = app.current.clone() {
             app.cloud(Job::Pull {
                 vault: app.vault.clone(),
@@ -205,6 +246,7 @@ impl Notefy {
             new_folder: None,
             pending_delete: None,
             pending_link: None,
+            pressed_link: None,
             cursors: HashMap::new(),
             cursor_note: None,
             typing: false,
@@ -229,6 +271,18 @@ impl Notefy {
             cloud: None,
             help: None,
             math_picker: None,
+            invite: None,
+            source: None,
+            pdfs: vec![],
+            pdf_at: 0,
+            pdf_leaving: None,
+            pdf_hidden: false,
+            pdf_focus: false,
+            watched: Arc::default(),
+            changes: None,
+            newer: None,
+            page: egui::Rect::NOTHING,
+            update: None,
             share: None,
         };
         app.refresh();
@@ -302,6 +356,15 @@ impl Notefy {
         }
     }
 
+    /// Show files that were added, removed or renamed outside of Notefy.
+    fn files_changed(&mut self) {
+        let changed = self.changes.as_ref().map_or(0, |rx| rx.try_iter().count());
+        if changed > 0 {
+            self.refresh();
+            self.refresh_source();
+        }
+    }
+
     /// Let the user choose a new root folder.
     pub(crate) fn pick_vault(&mut self, ctx: &egui::Context) {
         let dialog = rfd::FileDialog::new()
@@ -315,11 +378,14 @@ impl Notefy {
         self.commit_title();
         self.save();
         self.vault = dir;
+        *self.watched.lock().unwrap_or_else(|e| e.into_inner()) = self.vault.clone();
         save_vault_config(&self.vault);
         self.expanded.clear();
         self.tabs = vec![Tab::default()];
         self.active = 0;
         self.current = None;
+        self.pdfs.clear();
+        self.pdf_leaving = None;
         self.buffer.clear();
         self.dirty = false;
         self.refresh();
@@ -585,15 +651,27 @@ impl Notefy {
         find_note(&self.notes, target).map(|n| n.path.clone())
     }
 
-    /// Open the linked note in a new tab, creating it if missing.
-    pub(crate) fn open_wikilink(&mut self, target: &str) {
-        let path = self.find_note(target).unwrap_or_else(|| {
-            let target = target.trim().trim_end_matches(".md");
-            let p = self.vault.join(format!("{target}.md"));
-            let _ = fs::write(&p, "");
+    /// Open the note a `[[target]]` or `[text](target.md)` link in the open note means in a new
+    /// tab, creating it if missing.
+    pub(crate) fn open_note_link(&mut self, target: &str, wiki: bool) {
+        let (vault, dir) = (&self.vault, self.base_dir());
+        let path = if wiki {
+            self.find_note(target)
+                .or_else(|| new_note_path(vault, &dir, target))
+        } else {
+            linked_note(vault, &dir, target)
+        };
+        let Some(path) = path else {
+            self.flash(format!("Can't make a note named \"{target}\""));
+            return;
+        };
+        if !path.exists() {
+            if let Err(e) = create_note(&path) {
+                self.flash(format!("Can't create note: {e}"));
+                return;
+            }
             self.refresh();
-            p
-        });
+        }
         self.open_new_tab(path);
     }
 
@@ -609,7 +687,7 @@ impl Notefy {
         save_paths("bookmarks", &self.bookmarks);
     }
 
-    /// Rewrite every remembered note path: open note, tabs + their history, bookmarks.
+    /// Rewrite every remembered path: open note and PDFs, tabs + their history, bookmarks.
     /// `f` returns the new path, or `None` to forget it (deleted file).
     fn remap_paths(&mut self, f: impl Fn(&Path) -> Option<PathBuf>) {
         let map = |v: &mut Vec<PathBuf>| *v = v.iter().filter_map(|p| f(p)).collect();
@@ -619,6 +697,7 @@ impl Notefy {
             map(&mut t.fwd);
         }
         map(&mut self.bookmarks);
+        self.remap_pdfs(&f);
         self.current = self.current.as_deref().and_then(&f);
         self.cursor_note = self.cursor_note.as_deref().and_then(&f);
         self.cursors = std::mem::take(&mut self.cursors)
@@ -735,6 +814,7 @@ impl Notefy {
                 i.consume_key(M::COMMAND, Key::F),
                 i.consume_key(M::ALT, Key::Space),
                 i.consume_key(M::COMMAND, Key::O),
+                i.consume_key(M::COMMAND, Key::P),
             ]
         });
         let [
@@ -752,7 +832,35 @@ impl Notefy {
             find,
             find_alt,
             open_folder,
+            pdfs,
         ] = k;
+        if pdfs {
+            self.toggle_pdfs();
+        }
+        const NUMBERS: [Key; 9] = [
+            Key::Num1,
+            Key::Num2,
+            Key::Num3,
+            Key::Num4,
+            Key::Num5,
+            Key::Num6,
+            Key::Num7,
+            Key::Num8,
+            Key::Num9,
+        ];
+        let number = ctx.input_mut(|i| {
+            let n = NUMBERS.iter().position(|k| i.consume_key(M::ALT, *k))?;
+            // it also arrives as a typed digit
+            let digit = (n + 1).to_string();
+            i.events
+                .retain(|e| !matches!(e, egui::Event::Text(t) if *t == digit));
+            Some(n)
+        });
+        match number {
+            Some(n) if self.pdf_focus => self.switch_pdf(n),
+            Some(n) => self.switch_tab(n),
+            None => {}
+        }
         if open_folder {
             self.pick_vault(ctx);
         }
@@ -818,6 +926,7 @@ impl Notefy {
         if parts.is_empty() {
             return;
         }
+        let lift = self.status_lift(ui.ctx());
         let painter = ui.painter();
         let max_w = ui.max_rect().width() - 40.0;
         let galley = widgets::truncated(ui, &parts.join("   ·   "), 12.0, p.muted, max_w);
@@ -825,7 +934,8 @@ impl Notefy {
             ui.max_rect().right_bottom() - galley.size() - egui::vec2(20.0, 10.0),
             galley.size(),
         )
-        .expand2(egui::vec2(10.0, 5.0));
+        .expand2(egui::vec2(10.0, 5.0))
+        .translate(egui::vec2(0.0, -lift));
         painter.rect(
             rect,
             egui::CornerRadius {
@@ -849,6 +959,7 @@ impl eframe::App for Notefy {
         self.shortcuts(&ctx);
         self.cloud_events(&ctx);
         self.picked(&ctx);
+        self.files_changed();
 
         // load the model only once the window is up (a search before that starts it anyway)
         if let Some(at) = self.index_at {
@@ -894,9 +1005,12 @@ impl eframe::App for Notefy {
             self.sidebar_open = open;
         }
 
+        self.pdf_pane(ui);
+
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(p.bg))
             .show(ui, |ui| {
+                self.page = ui.max_rect();
                 egui::Panel::top("tab-strip")
                     .exact_size(40.0)
                     .show_separator_line(false)
@@ -935,7 +1049,10 @@ impl eframe::App for Notefy {
         self.delete_dialog(&ctx);
         self.new_folder_dialog(&ctx);
         self.search_popup(&ctx);
+        self.source_dialog(&ctx);
+        self.update_dialog(&ctx);
         self.share_dialog(&ctx);
+        self.invite_dialog(&ctx);
         self.help_dialog(&ctx);
         self.math_picker(&ctx);
     }

@@ -8,6 +8,8 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 /// Font size formulas are typeset at; the drawn size comes from `Formula::size`.
 const FONT: f32 = 16.0;
+/// Formulas are drawn this much larger than the text: their font's letters are smaller.
+const SCALE: f32 = 1.35;
 /// Transparent margin, so antialiased edges aren't cut.
 const MARGIN: f32 = 1.0;
 
@@ -49,8 +51,8 @@ impl Math {
 }
 
 fn typeset(ctx: &Context, tex: &str, display: bool) -> Option<Formula> {
-    // twice the screen density keeps formulas sharp in headings
-    let density = ctx.pixels_per_point() * 2.0;
+    // twice the size on screen keeps formulas sharp in headings
+    let density = ctx.pixels_per_point() * 2.0 * SCALE;
     let render = || {
         let options = LayoutOptions {
             style: if display {
@@ -89,7 +91,7 @@ fn typeset(ctx: &Context, tex: &str, display: bool) -> Option<Formula> {
     if px[0].max(px[1]) > ctx.input(|i| i.max_texture_side) {
         return None;
     }
-    let em = FONT * density;
+    let em = FONT * density / SCALE;
     Some(Formula {
         texture: ctx.load_texture(
             "formula",
@@ -97,7 +99,7 @@ fn typeset(ctx: &Context, tex: &str, display: bool) -> Option<Formula> {
             TextureOptions::LINEAR,
         ),
         size: vec2(px[0] as f32, px[1] as f32) / em,
-        ascent: height + MARGIN / FONT,
+        ascent: (height + MARGIN / FONT) * SCALE,
     })
 }
 

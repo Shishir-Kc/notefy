@@ -1,14 +1,19 @@
 //! Notefy — a minimal Obsidian-inspired Markdown notes app (egui/eframe).
 //! See AGENTS.md for the module map.
 
+// no console window next to the app
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod app;
 mod cloud;
 mod config;
 mod live;
 mod math;
 mod math_ref;
+mod pdf;
 mod semantic;
 mod theme;
+mod update;
 mod vault;
 
 use app::Notefy;
@@ -22,10 +27,7 @@ fn main() -> eframe::Result {
         .nth(1)
         .map(PathBuf::from)
         .or_else(load_vault_config)
-        .unwrap_or_else(|| {
-            let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-            PathBuf::from(home).join("Notefy")
-        });
+        .unwrap_or_else(|| config::home().join("Notefy"));
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/logo.png"))
         .expect("bundled logo is a valid PNG");
     let options = eframe::NativeOptions {

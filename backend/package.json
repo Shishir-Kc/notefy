@@ -4,7 +4,9 @@
   "scripts": {
     "test": "node --test src/",
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
+    "deploy": "wrangler deploy && wrangler d1 migrations apply DB --remote",
+    "keys": "! grep -nE '=[[:space:]]*$' dev.env && npm run deploy && wrangler secret bulk dev.env",
+    "invite": "node invite.mjs",
     "types": "wrangler types --env-file .dev.vars.example",
     "check": "tsc --noEmit"
   },

@@ -39,6 +39,10 @@ impl Notefy {
                 if icon_button(ui, icon::BOOKMARK, "Bookmarks", on).clicked() {
                     self.side_view = SideView::Bookmarks;
                 }
+                let on = self.source.is_some();
+                if icon_button(ui, icon::PDF, "Source: your PDFs", on).clicked() {
+                    self.open_source();
+                }
                 if icon_button(ui, icon::HELP, "Help", self.help.is_some()).clicked() {
                     self.help = Some(0);
                 }
@@ -87,11 +91,10 @@ impl Notefy {
                 "{}\nClick to open another folder (Ctrl+O)",
                 self.vault.display()
             );
-            // refresh first, so a long vault name gives way to it
+            // version first, so a long vault name gives way to it
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icon_button(ui, icon::REFRESH, "Rescan folder", false).clicked() {
-                    self.refresh();
-                }
+                let version = concat!("v", env!("CARGO_PKG_VERSION"));
+                ui.label(RichText::new(version).size(11.0).color(p.muted));
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     if ui
                         .add(egui::Button::new(label).frame(false).truncate())
@@ -299,7 +302,7 @@ impl Notefy {
 }
 
 /// Drag-and-drop payload: the file or folder being dragged.
-struct DragItem(PathBuf);
+pub(super) struct DragItem(pub(super) PathBuf);
 
 struct TreeCtx<'a> {
     current: Option<&'a PathBuf>,

@@ -22,8 +22,9 @@ pub struct Theme {
     pub size: f32,
     /// Advance of one character (the font is monospace); used to align table columns.
     pub char_w: f32,
-    /// Baseline below the top of a text line, in font sizes.
-    pub ascent: f32,
+    /// Baseline below the middle of a text line (egui centres text in its line height), in
+    /// font sizes.
+    pub baseline: f32,
     pub math: Math,
 }
 
@@ -668,7 +669,7 @@ impl Writer<'_> {
         let em = width / formula.size.x;
         let line = f.line_height.unwrap_or(size * 1.6);
         // room below the baseline stays what the text line has
-        let above = formula.ascent * em + line - self.th.ascent * size;
+        let above = formula.ascent * em + line / 2.0 - self.th.baseline * size;
         let hidden = TextFormat {
             font_id: FontId::proportional(0.5),
             color: Color32::TRANSPARENT,
@@ -951,7 +952,7 @@ mod tests {
             mark_bg: Color32::BROWN,
             size: 15.0,
             char_w: 9.0,
-            ascent: 1.0,
+            baseline: 0.35,
             math: Math {
                 ctx: Default::default(),
                 cache: Default::default(),

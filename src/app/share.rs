@@ -93,6 +93,9 @@ impl Notefy {
                         d.busy = false;
                         d.links.get_or_insert_default();
                     }
+                    if e == cloud::REFUSED {
+                        self.cloud = None; // brings the invitation code UI back
+                    }
                     self.flash(e);
                 }
             }
@@ -175,6 +178,7 @@ impl Notefy {
             .into_owned();
         let has_cloud = self.cloud.is_some();
         let (mut close, mut create, mut stop) = (false, false, None::<String>);
+        let mut invite = false;
         let d = self.share.as_mut().expect("checked above");
         let modal = egui::Modal::new(egui::Id::unique("notefy-share-modal"))
             .frame(
@@ -192,11 +196,11 @@ impl Notefy {
                 ui.label(RichText::new(format!("{}  Share", icon::SHARE)).size(16.0).strong());
                 ui.add_space(10.0);
                 if !has_cloud {
-                    ui.label("Sharing needs the Notefy cloud backend. Put its URL on the first line and the API token on the second line of:");
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(cloud_config_path()).monospace().color(p.link));
-                    ui.add_space(4.0);
-                    ui.label(RichText::new("Then restart Notefy.").color(p.muted));
+                    ui.label("Sharing needs an invitation code.");
+                    ui.add_space(8.0);
+                    if ui.button(format!("{}  Enter invitation code", icon::KEY)).clicked() {
+                        invite = true;
+                    }
                 } else {
                     let section = |ui: &mut egui::Ui, t: &str| {
                         ui.label(RichText::new(t).size(12.5).color(p.muted));
@@ -315,7 +319,10 @@ impl Notefy {
             d.busy = true;
             self.cloud(Job::Unshare { vault, id });
         }
-        if close {
+        if invite {
+            self.invite = Some(Default::default());
+        }
+        if close || invite {
             self.share = None;
         }
     }
@@ -398,12 +405,6 @@ fn human(secs: u64) -> String {
     } else {
         parts.join(" ")
     }
-}
-
-fn cloud_config_path() -> String {
-    crate::config::config_file(cloud::CONFIG)
-        .display()
-        .to_string()
 }
 
 #[cfg(test)]
