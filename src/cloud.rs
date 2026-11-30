@@ -16,7 +16,7 @@ use std::{
 const CONFIG: &str = "cloud";
 
 /// Where invitation codes are checked; `NOTEFY_BACKEND` overrides it (local testing).
-const BACKEND: &str = "https://notefy-backend.arcademia-learn.workers.dev";
+const BACKEND: &str = "https://notefy-backend.kc-dev-py.workers.dev";
 
 /// What an invitation code unlocks: a personal token and the addresses it works at.
 #[derive(Clone, Debug, PartialEq)]
