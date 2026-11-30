@@ -1,11 +1,11 @@
 //! Share links: records in KV (`SHARES`), the app's API to manage them, and the public viewer
-//! (read-only, or editable when the link allows it). Pages are rendered here and run no scripts.
+//! (read-only; edits come in as reviews, see download.ts). Pages are rendered here and run no scripts.
 import { Marked } from "marked";
 import { bucket, cleanPath, encodePath, sameSecret } from "./b2.ts";
 
 /** One share link of `user`'s vault. `path` "" = the whole vault; `code` "" = anyone with the link can open it;
  *  `expires` = unix seconds when the link stops working, 0 = never. */
-export type Share = { user: string; vault: string; path: string; edit: boolean; code: string; expires: number };
+export type Share = { user: string; vault: string; path: string; code: string; expires: number };
 
 /** True once a link's expiry time has passed (KV deletes it too, but only eventually). */
 export const expired = (s: Share) => !!s.expires && s.expires * 1000 <= Date.now();
@@ -40,7 +40,6 @@ export async function shares(request: Request, env: Env, user: string, url: URL)
 			user,
 			vault,
 			path,
-			edit: b.edit === true,
 			code: b.code === true ? random(8, CODE_CHARS) : "",
 			expires: ttl ? Math.floor(Date.now() / 1000) + ttl : 0,
 		};
@@ -48,7 +47,7 @@ export async function shares(request: Request, env: Env, user: string, url: URL)
 		if (new TextEncoder().encode(JSON.stringify(share)).length > 1000) return new Response("path too long", { status: 400 });
 		const id = random(22, ID_CHARS);
 		await env.SHARES.put(kvKey(id), "", ttl ? { metadata: share, expirationTtl: ttl } : { metadata: share });
-		return Response.json({ id, ...share }, { status: 201 });
+		return Response.json({ id, ...share, edit: false }, { status: 201 }) /* `edit`: apps up to 0.4 need it */;
 	}
 	if (url.pathname === "/shares" && request.method === "GET") {
 		const vault = url.searchParams.get("vault");
@@ -58,7 +57,7 @@ export async function shares(request: Request, env: Env, user: string, url: URL)
 		do {
 			const page = await env.SHARES.list<Share>({ prefix: "share:", cursor });
 			for (const k of page.keys)
-				if (k.metadata?.user === user && !expired(k.metadata) && (!vault || k.metadata.vault === vault)) out.push({ id: k.name.slice("share:".length), ...k.metadata });
+				if (k.metadata?.user === user && !expired(k.metadata) && (!vault || k.metadata.vault === vault)) out.push({ id: k.name.slice("share:".length), ...k.metadata, edit: false });
 			cursor = page.list_complete ? undefined : page.cursor;
 		} while (cursor);
 		return Response.json(out);
@@ -101,6 +100,7 @@ export async function viewer(request: Request, env: Env, url: URL): Promise<Resp
 		if (!(await sameSecret(have, proof))) return unlock(false);
 	}
 
+	if (request.method === "POST") return new Response("read-only link", { status: 403 });
 	if (rel !== "" && !exposed(share, rel)) return notFound();
 	const file = share.path || rel; // "" = the vault's start page
 	const root = `${share.user}/${share.vault}/`;
@@ -108,31 +108,20 @@ export async function viewer(request: Request, env: Env, url: URL): Promise<Resp
 	const b2 = bucket(env);
 
 	if (file && !file.toLowerCase().endsWith(".md")) {
-		// attachments (images) next to the notes; sandboxed so an SVG can't run script on this origin
+		// images shown in the notes, not opened or saved on their own: other files only come with a download (download.ts).
+		// Browsers say what a request is for; sandboxed so an SVG can't run script on this origin
+		const type = MIME[file.split(".").pop()!.toLowerCase()];
+		if (!type || request.headers.get("sec-fetch-dest") !== "image") return notFound();
 		const r = await b2.get(key);
 		if (!r.ok) return notFound();
-		const ext = file.split(".").pop()!.toLowerCase();
 		return new Response(r.body, {
 			headers: {
-				"content-type": MIME[ext] ?? r.headers.get("content-type") ?? "application/octet-stream",
+				"content-type": type,
+				"cache-control": "no-store",
 				"content-security-policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'",
 				"x-content-type-options": "nosniff",
 			},
 		});
-	}
-
-	if (request.method === "POST") {
-		const text = form?.get("text");
-		if (!share.edit || !file || typeof text !== "string") return new Response("read-only link", { status: 403 });
-		const head = await b2.get(key, "HEAD");
-		if (!head.ok) return notFound(); // only existing notes can be edited
-		// keep the app's mtime so the app can tell whether its own copy changed since (see app's cloud.rs)
-		const r = await b2.put(key, text.replace(/\r\n/g, "\n"), "text/markdown; charset=utf-8", {
-			src: "web",
-			mtime: head.headers.get("x-amz-meta-mtime") ?? "",
-		});
-		if (!r.ok) throw new Error(`B2 put ${key} failed: ${r.status}`);
-		return new Response(null, { status: 303, headers: { location: url.pathname } });
 	}
 
 	const notes = share.path
@@ -147,20 +136,13 @@ export async function viewer(request: Request, env: Env, url: URL): Promise<Resp
 	if (r.status === 404) return notFound();
 	if (!r.ok) throw new Error(`B2 get ${key} failed: ${r.status}`);
 	const text = await r.text(); // a single note: small
-	const editing = share.edit && url.searchParams.has("edit");
 	const crumbs = file
 		.replace(/\.md$/i, "")
 		.split("/")
 		.map((p, i, all) => `<span${i + 1 === all.length ? ' class="here"' : ""}>${esc(p)}</span>`)
 		.join('<span class="sep">/</span>');
-	const actions = !share.edit
-		? `<span class="badge">${I.eye} Read only</span>`
-		: editing
-			? `<a class="btn" href="${esc(url.pathname)}">Cancel</a><button class="btn primary" form="editor">${I.save} Save</button>`
-			: `<a class="btn" href="?edit">${I.edit} Edit</a>`;
-	const body = editing
-		? `<form id="editor" method="post"><textarea name="text" spellcheck="false" autofocus>${esc(text)}</textarea></form>`
-		: md.parse(wikilinks(text, notes, id), { async: false });
+	const actions = `<span class="badge">${I.eye} Read only</span>`;
+	const body = md.parse(wikilinks(text, notes, id), { async: false });
 	return page(200, stem(file), side, `<div class="crumbs">${crumbs}</div><div class="actions">${actions}</div>`, `<h1 class="title">${esc(stem(file))}</h1>${body}`);
 }
 
@@ -172,13 +154,12 @@ const MIME: Record<string, string> = {
 	webp: "image/webp",
 	svg: "image/svg+xml",
 	bmp: "image/bmp",
-	pdf: "application/pdf",
 };
 
 /** Codicons from the app's bundled Nerd Font. */
-const I = { file: "", folder: "", eye: "", edit: "", save: "", lock: "", vault: "" };
+const I = { file: "", folder: "", eye: "", lock: "", vault: "" };
 
-// raw HTML in notes is shown as text, never injected (shared pages may be editable by anyone with the link)
+// raw HTML in notes is shown as text, never injected (notes can come from someone else)
 const md = new Marked({ gfm: true, breaks: true });
 md.use({ renderer: { html: ({ text }) => esc(text) } });
 
@@ -305,7 +286,11 @@ hr{border:0;border-top:1px solid var(--border)}
 ul:has(>li>input[type=checkbox]){list-style:none;padding-left:4px}
 input[type=checkbox]{accent-color:var(--link)}
 .muted{color:var(--muted)}
-textarea{width:100%;min-height:65vh;background:transparent;color:var(--text);border:0;outline:0;resize:vertical;font:inherit;line-height:1.6}
+/* no copying or printing from the page. A browser always has the text it shows, so this stops people, not programs */
+body{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+input{-webkit-user-select:text;user-select:text}
+img{-webkit-user-drag:none;pointer-events:none}a img{pointer-events:auto}
+@media print{body{display:none}}
 .card{max-width:360px;margin:15vh auto 0;background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:20px;display:flex;flex-direction:column;gap:10px}
 .card-title{font-size:16px;font-weight:bold}
 .card p{margin:0;font-size:13.5px}

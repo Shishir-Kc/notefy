@@ -116,6 +116,15 @@ test("downloads need an invited user and the link's rules; reviews only reach th
 		assert.equal(await status(friend, "one/files/a.md", "GET", undefined, "secret22"), 200);
 		assert.equal(await status(friend, "one/files/sub/b.md", "GET", undefined, "SECRET22"), 404);
 
+		// on the web: read only, and no files to open or save
+		const web = async (path: string, init?: RequestInit) => worker.fetch!(new Request(`https://x/s/all/${path}`, init) as never, env, {} as never);
+		assert.match(await (await web("a.md?edit")).text(), /user-select:none/);
+		assert.doesNotMatch(await (await web("a.md?edit")).text(), /textarea/);
+		assert.equal((await web("a.md", { method: "POST", body: new URLSearchParams({ text: "x" }) })).status, 403);
+		assert.equal((await web("s.pdf")).status, 404);
+		assert.equal((await web("p.png")).status, 404);
+		assert.equal((await web("p.png", { headers: { "sec-fetch-dest": "image" } })).status, 200);
+
 		const body = { text: "mine", message: "hi", base: "7" };
 		assert.equal(await status("", "all/review/a.md", "POST", body), 401);
 		assert.equal(await status(friend, "one/review/a.md", "POST", body), 403);
