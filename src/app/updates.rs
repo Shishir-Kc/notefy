@@ -1,8 +1,8 @@
-//! Update popup: asks whether to update now or later, then flies to the bottom right corner of the
-//! note as a card with the progress. Tells when it is done: there, or through the desktop when
+//! Update card in the bottom right corner of the note: asks whether to update now or later, then
+//! shows the progress. Tells when it is done: there, or through the desktop when
 //! Notefy isn't in use.
 
-use super::widgets::{fit_width, icon_button};
+use super::widgets::icon_button;
 use super::*;
 use crate::{
     icon,
@@ -30,20 +30,17 @@ const TIPS: &[&str] = &[
 
 /// No answer from the window for this long: it isn't even drawn, so nobody sees it.
 const ANSWER: Duration = Duration::from_secs(2);
-/// How long the popup flies to its corner, and how wide the card it becomes is.
-const FLY_SECS: f32 = 0.5;
+/// How long the word count takes to make room for the card, and how wide that is.
+const LIFT_SECS: f32 = 0.5;
 const CARD_W: f32 = 365.0;
 /// Space between the card and the edges of the note's page.
 const CARD_GAP: egui::Vec2 = egui::vec2(10.0, 10.0);
 
-/// The popup's state.
+/// The card's state.
 pub(crate) struct UpdateDialog {
     /// Release to install.
     tag: String,
     stage: Stage,
-    /// Where the popup asked, and when it left for the corner.
-    from: egui::Rect,
-    left: Instant,
 }
 
 enum Stage {
@@ -91,23 +88,18 @@ impl Notefy {
         let card = self
             .update
             .as_ref()
-            .filter(|d| !matches!(d.stage, Stage::Ask))
             .and_then(|_| ctx.memory(|m| m.area_rect(card_id())));
         let lift = card.map_or(0.0, |c| c.height() + CARD_GAP.y);
-        ctx.animate_value_with_time(egui::Id::unique("notefy-status-lift"), lift, FLY_SECS)
+        ctx.animate_value_with_time(egui::Id::unique("notefy-status-lift"), lift, LIFT_SECS)
     }
 
     pub(crate) fn update_dialog(&mut self, ctx: &egui::Context) {
-        // not over another dialog
         if self.update.is_none()
-            && ctx.memory(|m| m.top_modal_layer().is_none())
             && let Some(tag) = self.newer.as_ref().and_then(|rx| rx.try_iter().last())
         {
             self.update = Some(UpdateDialog {
                 tag,
                 stage: Stage::Ask,
-                from: egui::Rect::NOTHING,
-                left: Instant::now(),
             });
         }
         let Some(mut d) = self.update.take() else {
@@ -139,46 +131,21 @@ impl Notefy {
             .fill(p.panel)
             .stroke(Stroke::new(1.0, p.border))
             .corner_radius(8)
-            .inner_margin(Margin::same(20));
+            .inner_margin(Margin::same(14));
         let (mut start, mut close) = (false, false);
-        if matches!(d.stage, Stage::Ask) {
-            let modal = egui::Modal::new(egui::Id::unique("notefy-update-modal"))
-                .frame(frame)
-                .show(ctx, |ui| {
-                    ui.set_width(fit_width(ctx, 420.0));
+        // over the note, but the note stays usable.
+        // Margins and gaps off; the sidebar or PDFs may leave little room
+        let width = CARD_W.min(self.page.width() - 50.0).max(1.0);
+        egui::Area::new(card_id())
+            .order(egui::Order::Middle) // dialogs go over it
+            .pivot(egui::Align2::RIGHT_BOTTOM)
+            .fixed_pos(self.page.right_bottom() - CARD_GAP)
+            .show(ctx, |ui| {
+                frame.show(ui, |ui| {
+                    ui.set_width(width);
                     (start, close) = d.contents(ui, p);
                 });
-            d.from = modal.response.rect;
-            close |= modal.should_close();
-        } else {
-            // the card: over the note, but the note stays usable
-            let t = (d.left.elapsed().as_secs_f32() / FLY_SECS).min(1.0);
-            let t = egui::emath::easing::cubic_in_out(t);
-            if t < 1.0 {
-                ctx.request_repaint();
-            }
-            let screen = ctx.content_rect();
-            let from = d.from.right_bottom();
-            let at = from + (self.page.right_bottom() - CARD_GAP - from) * t;
-            // margins and gaps off; the sidebar or PDFs may leave little room
-            let wide = CARD_W.min(self.page.width() - 50.0).max(1.0);
-            let width = egui::lerp(fit_width(ctx, 420.0)..=wide, t);
-            egui::Area::new(card_id())
-                .order(egui::Order::Middle) // dialogs go over it
-                .pivot(egui::Align2::RIGHT_BOTTOM)
-                .fixed_pos(at)
-                .show(ctx, |ui| {
-                    // the popup's dark background fades meanwhile
-                    let dark = egui::Color32::from_black_alpha((100.0 * (1.0 - t)) as u8);
-                    let all = ui.painter().with_clip_rect(screen);
-                    all.rect_filled(screen, 0.0, dark);
-                    let margin = egui::lerp(20.0..=14.0, t) as i8;
-                    frame.inner_margin(Margin::same(margin)).show(ui, |ui| {
-                        ui.set_width(width);
-                        (start, close) = d.contents(ui, p);
-                    });
-                });
-        }
+            });
         if close {
             return;
         }
@@ -203,9 +170,6 @@ impl Notefy {
                     update::notify(title, &text);
                 }
             });
-            if matches!(d.stage, Stage::Ask) {
-                d.left = Instant::now();
-            }
             d.stage = Stage::Running {
                 rx,
                 step: Step::Download(0, 0),
@@ -217,7 +181,7 @@ impl Notefy {
 }
 
 impl UpdateDialog {
-    /// What the popup or card shows. Returns whether to start the update and to close this.
+    /// What the card shows. Returns whether to start the update and to close this.
     fn contents(&self, ui: &mut egui::Ui, p: &Palette) -> (bool, bool) {
         let (mut start, mut close) = (false, false);
         let muted = |t: &str| RichText::new(t).size(13.0).color(p.muted);
@@ -288,7 +252,7 @@ impl UpdateDialog {
             let time = ui.input(|i| i.time);
             let tip = TIPS[(time / TIP_SECS) as usize % TIPS.len()];
             ui.label(muted("TIP").size(11.5));
-            // room for three lines, so the popup doesn't change size
+            // room for three lines, so the card doesn't change size
             let size = egui::vec2(ui.available_width(), 54.0);
             ui.allocate_ui(size, |ui| {
                 ui.set_min_size(size);
@@ -359,7 +323,7 @@ mod tests {
     }
 
     #[test]
-    fn flies_to_the_corner_and_tells_the_end() {
+    fn asks_in_the_corner_and_tells_the_end() {
         let root = std::env::temp_dir().join(format!("notefy-updating-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         let mut app = Notefy::with_vault(root.clone());
@@ -388,29 +352,10 @@ mod tests {
             frame(&mut app, true);
         }
         assert_eq!(app.update.as_ref().unwrap().tag, "v9.9.9"); // only the newest
-        let asked = app.update.as_ref().unwrap().from;
-        assert!(asked.center().distance(screen.center()) < 5.0, "{asked:?}");
-        assert_eq!(card(), None);
-
-        let (_tx, rx) = channel();
-        let d = app.update.as_mut().unwrap();
-        d.left = Instant::now();
-        d.stage = Stage::Running {
-            rx,
-            step: Step::Download(0, 0),
-            since: Instant::now(),
-        };
-        let mut way = vec![];
-        for _ in 0..40 {
-            frame(&mut app, true);
-            way.extend(card().map(|r| r.right_bottom()));
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        // in the corner of the note, which stays usable
         let end = app.page.right_bottom() - CARD_GAP;
-        assert!(way[1].distance(asked.right_bottom()) < 60.0, "{way:?}");
-        assert!(way.last().unwrap().distance(end) < 2.0, "{way:?}");
-        assert!(way.is_sorted_by(|a, b| a.y <= b.y + 1.0), "{way:?}");
-        assert!(card().unwrap().width() < asked.width() - 40.0);
+        assert!(card().unwrap().right_bottom().distance(end) < 2.0);
+        assert!(ctx.memory(|m| m.top_modal_layer().is_none()));
 
         // the word count ends up above the card
         let mut lift = 0.0;

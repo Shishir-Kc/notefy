@@ -9,7 +9,7 @@ a "vault" folder.
 ```sh
 cargo run -- ~/notes   # run against a folder (default: last used, else ~/Notefy; a CLI path is not remembered)
 dev/share-local.sh     # sharing test: local B2 mock + Worker + Notefy (vault dev/vault, bucket files in dev/.local-b2)
-NOTEFY_UPDATE_DEMO=1 cargo run -- dev/vault   # shows the update popup (downloads for real, installs nothing)
+NOTEFY_UPDATE_DEMO=1 cargo run -- dev/vault   # shows the update card (downloads for real, installs nothing)
 cargo test             # unit tests, incl. UI ones that feed egui simulated input
 cargo fmt              # always format before committing
 cargo clippy           # keep it warning-free (two old `manual_strip` ones in live.rs are known)
@@ -42,7 +42,7 @@ cargo clippy           # keep it warning-free (two old `manual_strip` ones in li
 | `src/cloud.rs` | Worker thread talking to `backend/`: uploads on save/rename/move/delete, pulls web edits on open, share-link API. Off until `redeem` swaps an invitation code for `~/.config/notefy/cloud` (token + API addresses, 0600). No UI. |
 | `src/browser.rs` | Runs the installed Chromium headless (DevTools protocol over a pipe) for `web_pane.rs`; Linux only, `None` elsewhere. No UI. |
 | `src/pdf.rs` | Opens a PDF, draws its pages and reads their text (hayro) on a worker thread. No UI. |
-| `src/app/updates.rs` | Update popup: now / later, then a card in the corner with the progress; the end is told there or by the desktop. |
+| `src/app/updates.rs` | Update card in the corner of the note: now / later, then the progress; the end is told there or by the desktop. |
 | `src/update.rs` | Auto-update (installed copies only): finds and downloads a newer release, runs the bundled install script on it. The tag must match the version in `Cargo.toml`. No UI. |
 | `src/semantic.rs` | Meaning-based search: EmbeddingGemma (via `fastembed`) on a worker thread, index saved to `<vault>/.notefy/embeddings.bin`. No UI. |
 | `src/theme.rs` | Palette (`DARK`: `bg` page, `panel` sidebar/tab strip, `surface` hover), egui style, bundled fonts, `icon::*` (Codicons from the Nerd Font). |
