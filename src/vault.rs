@@ -9,7 +9,7 @@ use std::{
 
 pub(crate) struct Note {
     pub(crate) path: PathBuf,
-    /// Path relative to the vault, without `.md` (used for wikilinks).
+    /// Path relative to the vault with `/`s, without `.md` (used for wikilinks).
     pub(crate) name: String,
 }
 
@@ -55,7 +55,9 @@ pub(crate) fn scan_dir(root: &Path, dir: &Path, notes: &mut Vec<Note>) -> Option
         {
             let rel = path.strip_prefix(root).unwrap_or(&path).with_extension("");
             notes.push(Note {
-                name: rel.to_string_lossy().into_owned(),
+                name: rel
+                    .to_string_lossy()
+                    .replace(std::path::MAIN_SEPARATOR, "/"),
                 path: path.clone(),
             });
             node.files.push(path);
@@ -109,7 +111,7 @@ pub(crate) fn wikilink(notes: &[Note], path: &Path) -> String {
         .iter()
         .any(|n| n.path != path && stem(&n.path).eq_ignore_ascii_case(&name));
     match notes.iter().find(|n| n.path == path) {
-        Some(n) if clash => format!("[[{}|{name}]]", n.name.replace('\\', "/")),
+        Some(n) if clash => format!("[[{}|{name}]]", n.name),
         _ => format!("[[{name}]]"),
     }
 }
