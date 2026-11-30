@@ -3,9 +3,9 @@
 use crate::theme::DARK;
 use eframe::egui::{
     self, Color32, FontId, Galley,
-    text::{LayoutJob, TextWrapping},
+    text::{LayoutJob, TextFormat, TextWrapping},
 };
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 /// Size of a toolbar icon button.
 pub(crate) const ICON_BTN: f32 = 28.0;
@@ -94,6 +94,31 @@ pub(crate) fn note_row_text(
         let pos = egui::pos2(x.end - g.size().x, cy - g.size().y / 2.0);
         ui.painter().galley(pos, g, muted);
     }
+}
+
+/// One line of a note in `row` between `x`, with the `hit` bytes highlighted; cut with "…".
+pub(crate) fn snippet_text(
+    ui: &egui::Ui,
+    row: egui::Rect,
+    x: Range<f32>,
+    line: &str,
+    hit: &Range<usize>,
+) {
+    let p = &DARK;
+    let plain = TextFormat::simple(FontId::proportional(12.0), p.muted);
+    let marked = TextFormat {
+        color: p.text,
+        background: p.link.gamma_multiply(0.4),
+        ..plain.clone()
+    };
+    let mut job = LayoutJob::default();
+    job.append(&line[..hit.start], 0.0, plain.clone());
+    job.append(&line[hit.clone()], 0.0, marked);
+    job.append(&line[hit.end..], 0.0, plain);
+    job.wrap = TextWrapping::truncate_at_width((x.end - x.start).max(1.0));
+    let g = ui.fonts_mut(|f| f.layout_job(job));
+    ui.painter()
+        .galley(egui::pos2(x.start, row.top()), g, p.muted);
 }
 
 /// `want` px wide, or less when the window is too narrow for a popup that wide plus its margins.

@@ -66,6 +66,10 @@ pub(crate) struct Notefy {
     /// User picked "Don't remind me again".
     skip_delete_confirm: bool,
     search: SearchState,
+    /// Search text highlighted in the open note, until it is edited, left or Esc is pressed.
+    find: Option<String>,
+    /// Scroll to the first `find` match next frame.
+    find_scroll: bool,
     /// Background embedding model for meaning-based search results.
     semantic: Semantic,
     /// Link graph shown instead of the editor (`None` = closed; opening a note closes it).
@@ -179,6 +183,8 @@ impl Notefy {
                 recent: load_paths("recent"),
                 ..Default::default()
             },
+            find: None,
+            find_scroll: false,
             semantic: Semantic::new(),
             index_at: None,
             graph: None,
@@ -263,6 +269,7 @@ impl Notefy {
     fn load(&mut self, path: Option<PathBuf>) {
         let before = self.current.clone();
         self.graph = None;
+        self.find = None;
         self.commit_title();
         self.save();
         // `path` may name the note the title edit just renamed (same note in two tabs)
@@ -819,7 +826,7 @@ const WELCOME: &str = r#"A tiny, fast, **Markdown-first** notes app written in R
 
 ## Shortcuts
 - `Ctrl+N` — new note, `Ctrl+S` — save (autosave is on, too)
-- `Ctrl+Space` — search files
+- `Ctrl+Space` — search files and their text
 - `Ctrl+T` / `Ctrl+W` — new / close tab, `Ctrl+Tab` — next tab
 - `Alt+←` / `Alt+→` — back / forward
 - `Ctrl+\` — toggle the sidebar, `Ctrl+E` — reading mode

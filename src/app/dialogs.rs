@@ -1,10 +1,10 @@
 //! Modal popups: Ctrl+Space file search and the delete confirmation.
 
-use super::widgets::{fit_width, note_row_text};
+use super::widgets::{fit_width, note_row_text, snippet_text};
 use super::*;
 use crate::{config::*, icon, vault::*};
 use eframe::egui::{self, Color32, FontId, Key, Margin, RichText, Stroke};
-use std::path::PathBuf;
+use std::{collections::HashMap, fs, ops::Range, path::PathBuf};
 
 #[derive(Default)]
 pub(crate) struct SearchState {
@@ -13,6 +13,8 @@ pub(crate) struct SearchState {
     /// Query the cached `results` were computed for.
     pub(crate) last_query: Option<String>,
     pub(crate) results: Vec<PathBuf>,
+    /// Matching line (and the match in it) of results whose name doesn't contain the query.
+    pub(crate) snippets: HashMap<PathBuf, (String, Range<usize>)>,
     /// Waiting for the semantic worker to answer `query`.
     pub(crate) pending: bool,
     pub(crate) sel: usize,
@@ -32,6 +34,17 @@ impl Notefy {
         // recompute matches only when the query changes
         if self.search.last_query.as_deref() != Some(self.search.query.as_str()) {
             self.search.results = search_notes(&self.notes, &self.search.query);
+            let q = self.search.query.trim().to_lowercase();
+            self.search.snippets = self
+                .search
+                .results
+                .iter()
+                .filter(|p| {
+                    let name = p.file_stem().unwrap_or_default().to_string_lossy();
+                    !name.to_lowercase().contains(&q)
+                })
+                .filter_map(|p| Some((p.clone(), snippet(&fs::read_to_string(p).ok()?, &q)?)))
+                .collect();
             self.search.last_query = Some(self.search.query.clone());
             self.search.sel = 0;
             self.search.pending = !self.search.query.trim().is_empty();
@@ -204,10 +217,18 @@ impl Notefy {
                                 FontId::proportional(11.0),
                                 p.muted,
                             );
+                            // a text match: name on the upper half, the matching line below
+                            let x = rect.left() + 48.0..right - 22.0;
+                            let mut name_row = resp.clone();
+                            if let Some((line, hit)) = self.search.snippets.get(path) {
+                                let (top, bottom) = rect.split_top_bottom_at_fraction(0.52);
+                                name_row.rect = top;
+                                snippet_text(ui, bottom, x.clone(), line, hit);
+                            }
                             note_row_text(
                                 ui,
-                                &resp,
-                                rect.left() + 48.0..right - 22.0,
+                                &name_row,
+                                x,
                                 (&name, &folder),
                                 (15.0, color),
                                 active,
@@ -228,7 +249,12 @@ impl Notefy {
             self.search.recent.truncate(8);
             save_paths("recent", &self.search.recent);
             self.search.open = false;
+            let find = self.search.snippets.contains_key(&path);
             self.open(path);
+            if find {
+                self.find = Some(self.search.query.clone());
+                self.find_scroll = true;
+            }
         } else if close {
             self.search.open = false;
         }

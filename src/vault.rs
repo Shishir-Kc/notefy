@@ -3,6 +3,7 @@
 
 use std::{
     fs,
+    ops::Range,
     path::{Path, PathBuf},
 };
 
@@ -175,7 +176,7 @@ pub(crate) fn search_notes(notes: &[Note], query: &str) -> Vec<PathBuf> {
                 2
             } else if is_subsequence(&q, &name) {
                 3
-            } else if fs::read_to_string(&n.path).is_ok_and(|c| c.to_lowercase().contains(&q)) {
+            } else if fs::read_to_string(&n.path).is_ok_and(|c| find_text(&c, query).is_some()) {
                 4
             } else {
                 return None;
@@ -189,6 +190,56 @@ pub(crate) fn search_notes(notes: &[Note], query: &str) -> Vec<PathBuf> {
         .take(50)
         .map(|(_, n)| n.path.clone())
         .collect()
+}
+
+/// First case-insensitive match of `query` (trimmed) in `text`, as a byte range.
+pub(crate) fn find_text(text: &str, query: &str) -> Option<Range<usize>> {
+    let q: Vec<char> = query.trim().chars().flat_map(char::to_lowercase).collect();
+    if q.is_empty() {
+        return None;
+    }
+    // compare in place: lowercasing the whole text can change its byte offsets
+    text.char_indices().find_map(|(start, _)| {
+        let mut rest = q.iter();
+        for (i, c) in text[start..].char_indices() {
+            for l in c.to_lowercase() {
+                if rest.next().is_some_and(|&x| x != l) {
+                    return None;
+                }
+            }
+            if rest.as_slice().is_empty() {
+                return Some(start..start + i + c.len_utf8());
+            }
+        }
+        None
+    })
+}
+
+/// Every non-overlapping match of `query` in `text`.
+pub(crate) fn find_all(text: &str, query: &str) -> Vec<Range<usize>> {
+    let mut out: Vec<Range<usize>> = vec![];
+    let mut at = 0;
+    while let Some(r) = find_text(&text[at..], query) {
+        out.push(at + r.start..at + r.end);
+        at += r.end;
+    }
+    out
+}
+
+/// The line of `text` around its first match of `query`, and the match's byte range in it.
+/// A long lead-in is cut with "…" so the match stays visible in a narrow row.
+pub(crate) fn snippet(text: &str, query: &str) -> Option<(String, Range<usize>)> {
+    const LEAD: usize = 16;
+    let m = find_text(text, query)?;
+    let line_start = text[..m.start].rfind('\n').map_or(0, |i| i + 1);
+    let line_end = text[m.end..].find('\n').map_or(text.len(), |i| m.end + i);
+    let lead = text[line_start..m.start].trim_start();
+    let skip = lead.chars().count().saturating_sub(LEAD);
+    let mut out = String::from(if skip > 0 { "…" } else { "" });
+    out.extend(lead.chars().skip(skip));
+    let start = out.len();
+    out.push_str(text[m.start..line_end].trim_end());
+    Some((out, start..start + m.len()))
 }
 
 /// Undirected `[[link]]` edges between notes, as index pairs into `notes` (`a < b`,
@@ -371,6 +422,20 @@ mod tests {
     }
 
     #[test]
+    fn finds_text_and_snippets() {
+        assert_eq!(find_text("Café ÉTÉ", " été "), Some(6..11));
+        assert_eq!(find_text("İx", "x"), Some(2..3)); // lowercase is longer than the original
+        assert_eq!(find_text("abc", "  "), None);
+        assert_eq!(find_all("aAa b a", "a"), [0..1, 1..2, 2..3, 6..7]);
+        let text = "# T\n  the quick brown fox jumps over ñ Dogs \nend";
+        let (s, r) = snippet(text, "dogs").unwrap();
+        assert_eq!((s.as_str(), &s[r]), ("…ox jumps over ñ Dogs", "Dogs"));
+        let (s, r) = snippet(text, "the QUICK").unwrap();
+        assert_eq!(&s[r], "the quick");
+        assert!(s.starts_with("the quick brown"));
+    }
+
+    #[test]
     fn search_ranking() {
         let v = std::env::temp_dir().join(format!("notefy-search-{}", std::process::id()));
         let _ = fs::remove_dir_all(&v);
@@ -395,6 +460,7 @@ mod tests {
         assert_eq!(names("mtg"), ["meeting notes.md", "team meeting.md"]); // fuzzy
         assert_eq!(names("WORK"), ["team meeting.md"]); // folder path, case-insensitive
         assert!(names("zzz").is_empty());
+        assert_eq!(names("THE meeting Later"), ["ideas.md"]); // content, case-insensitive
         fs::remove_dir_all(&v).unwrap();
     }
 }

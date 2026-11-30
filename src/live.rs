@@ -5,7 +5,7 @@
 
 use eframe::egui::{
     Color32, FontFamily, FontId, Stroke,
-    text::{LayoutJob, TextFormat},
+    text::{LayoutJob, LayoutSection, TextFormat},
 };
 use std::ops::{Range, RangeInclusive};
 
@@ -120,6 +120,39 @@ pub fn bold_family() -> FontFamily {
 }
 pub fn italic_family() -> FontFamily {
     FontFamily::Name("italic".into())
+}
+
+/// Paint `bg` behind `hits` (sorted byte ranges); the text itself is untouched.
+pub fn highlight(job: &mut LayoutJob, hits: &[Range<usize>], bg: Color32) {
+    if hits.is_empty() {
+        return;
+    }
+    for s in std::mem::take(&mut job.sections) {
+        let (mut at, end) = (s.byte_range.start.0, s.byte_range.end.0);
+        let mut space = s.leading_space;
+        let mut push = |range: Range<usize>, hit: bool| {
+            let mut format = s.format.clone();
+            if hit {
+                format.background = bg;
+            }
+            job.sections.push(LayoutSection {
+                leading_space: std::mem::take(&mut space),
+                byte_range: range.start.into()..range.end.into(),
+                format,
+            });
+        };
+        let first = hits.partition_point(|h| h.end <= at);
+        for h in hits[first..].iter().take_while(|h| h.start < end) {
+            if h.start > at {
+                push(at..h.start, false);
+            }
+            at = h.end.min(end);
+            push(h.start.max(s.byte_range.start.0)..at, true);
+        }
+        if at < end {
+            push(at..end, false);
+        }
+    }
 }
 
 /// Build the styled layout for `src`. Lines in `reveal` show their markdown markers;
@@ -672,6 +705,26 @@ mod tests {
             let job = layout(src, reveal, Some(5..5), &th(), 500.0);
             assert_eq!(job.text, src);
         }
+    }
+
+    #[test]
+    fn highlight_splits_sections() {
+        let src = "a **bold** é b\n- [ ] todo";
+        let plain = layout(src, None, None, &th(), 500.0);
+        let mut job = plain.clone();
+        // across a marker/text boundary, and a lone later one
+        highlight(&mut job, &[0..6, 11..13], Color32::RED);
+        assert_eq!(job.text, src);
+        let mut at = 0;
+        for s in &job.sections {
+            assert_eq!(s.byte_range.start.0, at); // no gaps, no overlaps
+            at = s.byte_range.end.0;
+            let hit = (0..6).contains(&s.byte_range.start.0) || s.byte_range.start.0 == 11;
+            assert_eq!(s.format.background == Color32::RED, hit);
+        }
+        assert_eq!(at, src.len());
+        let space = |j: &LayoutJob| j.sections.iter().map(|s| s.leading_space).sum::<f32>();
+        assert_eq!(space(&job), space(&plain));
     }
 
     #[test]
