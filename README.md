@@ -1,3 +1,5 @@
+<img src="assets/logo.png" width="96" alt="Notefy logo">
+
 # Notefy
 
 A fast, Obsidian-inspired Markdown notes app written in Rust (egui/eframe).
@@ -15,18 +17,23 @@ cargo run --release -- ~/notes # or point it at any folder
 - **Vault**: open any folder (vault name at the bottom-left) — scanned recursively into a collapsible tree; remembered in `~/.config/notefy/vault`
 - **File tree**: new note / new folder (next to the open note), A→Z / Z→A sort, graph view of `[[linked]]` notes, collapse/expand all, drag & drop to move, hover trash to delete; Ctrl+click or middle-click a note to open it in a new tab
 - **Tabs**: each tab has its own back/forward history; `+` opens an empty tab; middle-click or × closes
-- **Live preview editor**: Markdown is styled in place as you type; syntax markers only show on the line you are editing (links only expand to raw `[[target|title]]` when the cursor touches them)
+- **Live preview editor**: Markdown is styled in place as you type; line markers (`#`, `>`) only show on the line you are editing, inline ones (`**`, links, math) only where the cursor is
+- **Math**: LaTeX between `$…$` (in text) or `$$…$$` (own lines), typeset in place; click a formula to edit it. ⋯ → Insert math expression searches 1,000+ expressions (or takes your own LaTeX); Help (? in the sidebar) documents them
 - `[[Wiki links]]`: type `[[` for note suggestions (↑↓, Enter/Tab, Esc); click a link to open it in a new tab (creates it if missing), Ctrl+click to preview it; Ctrl+click `[text](url)` opens the browser
 - **Reading mode** (book icon above a note, Ctrl+E, per tab): the note is read-only and fully rendered; clicking any link opens it in a new tab, Ctrl+click previews it
 - **Bookmarks**: bookmark icon above a note; listed in the sidebar's bookmarks view
 - Autosave (1s idle); rename by editing the title (Enter or click away, Esc reverts)
 
 ## Shortcuts
+All of them are listed in Help (? in the sidebar).
+
 | Key | Action |
 |---|---|
 | Ctrl+N | New note |
+| Ctrl+O | Open another folder |
 | Ctrl+S | Save |
-| Ctrl+Space | Search files (↑↓, Enter, Esc) |
+| Ctrl+Space | Search files and their text (↑↓, Enter, Esc) |
+| Ctrl+F / Alt+Space | Find in this note (Enter / Shift+Enter: next / previous, Esc) |
 | Ctrl+T / Ctrl+W | New tab / close tab |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
 | Alt+← / Alt+→ | Back / forward |

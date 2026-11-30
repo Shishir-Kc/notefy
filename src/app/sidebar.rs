@@ -39,6 +39,9 @@ impl Notefy {
                 if icon_button(ui, icon::BOOKMARK, "Bookmarks", on).clicked() {
                     self.side_view = SideView::Bookmarks;
                 }
+                if icon_button(ui, icon::HELP, "Help", self.help.is_some()).clicked() {
+                    self.help = Some(0);
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_space(6.0);
                     if icon_button(ui, icon::SIDEBAR, "Hide sidebar (Ctrl+\\)", false).clicked() {
@@ -80,18 +83,24 @@ impl Notefy {
             let label = RichText::new(format!("{}  {name}", icon::VAULT))
                 .size(13.5)
                 .color(p.text);
-            let tip = format!("{}\nClick to open another folder", self.vault.display());
-            if ui
-                .add(egui::Button::new(label).frame(false))
-                .on_hover_text(tip)
-                .clicked()
-            {
-                self.pick_vault();
-            }
+            let tip = format!(
+                "{}\nClick to open another folder (Ctrl+O)",
+                self.vault.display()
+            );
+            // refresh first, so a long vault name gives way to it
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if icon_button(ui, icon::REFRESH, "Rescan folder", false).clicked() {
                     self.refresh();
                 }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    if ui
+                        .add(egui::Button::new(label).frame(false).truncate())
+                        .on_hover_text(tip)
+                        .clicked()
+                    {
+                        self.pick_vault(ui.ctx());
+                    }
+                });
             });
         });
     }

@@ -1,13 +1,17 @@
 //! Obsidian-style "live preview": the editor shows the raw Markdown source, but
 //! styled in place (big headings, bold, italic, code, links…). Syntax markers
-//! (`#`, `**`, `[[`, …) are hidden everywhere except on the line(s) the cursor
-//! is on, so you can still edit them.
+//! (`#`, `**`, `[[`, …) are hidden except where the cursor is: line markers on the cursor's
+//! line, inline ones at the cursor, so you can still edit them.
 
+use crate::math::{Formula, Math};
 use eframe::egui::{
     Color32, FontFamily, FontId, Stroke,
-    text::{LayoutJob, TextFormat},
+    text::{LayoutJob, LayoutSection, TextFormat},
 };
-use std::ops::{Range, RangeInclusive};
+use std::{
+    ops::{Range, RangeInclusive},
+    rc::Rc,
+};
 
 pub struct Theme {
     pub text: Color32,
@@ -18,6 +22,153 @@ pub struct Theme {
     pub size: f32,
     /// Advance of one character (the font is monospace); used to align table columns.
     pub char_w: f32,
+    /// Baseline below the top of a text line, in font sizes.
+    pub ascent: f32,
+    pub math: Math,
+}
+
+impl Theme {
+    /// Advance of one hidden (0.5pt) character.
+    pub fn hidden_w(&self) -> f32 {
+        self.char_w * 0.5 / self.size
+    }
+}
+
+/// Is byte `at` inside the `$`s of a formula (also an empty `$$` block)?
+pub fn in_math(src: &str, at: usize) -> bool {
+    let (mut off, mut in_code, mut block_end) = (0, false, 0);
+    for line in src.split_inclusive('\n') {
+        let start = off;
+        off += line.len();
+        if start < block_end {
+            continue;
+        }
+        let body = line.trim_start();
+        if body.starts_with("```") {
+            in_code = !in_code;
+            continue;
+        }
+        if in_code {
+            continue;
+        }
+        let open = start + line.len() - body.len() + 2;
+        if body.starts_with("$$")
+            && let Some(len) = src[open..].find("$$")
+        {
+            let close = open + len;
+            let after = src[close + 2..].lines().next().unwrap_or("");
+            if after.trim().is_empty() {
+                if (open..=close).contains(&at) {
+                    return true;
+                }
+                block_end = close + 2;
+                continue;
+            }
+        }
+        let mut i = 0;
+        while let Some(o) = line[i..].find(['$', '`']) {
+            let p = i + o;
+            let rest = &line[p..];
+            i = p + 1;
+            if let Some(code) = rest.strip_prefix('`') {
+                i += code.find('`').map_or(0, |e| e + 1);
+            } else if !line[..p].ends_with('\\')
+                && let Some(m) = math_at(rest)
+            {
+                let d = if m.display { 2 } else { 1 };
+                if (start + p + d..=start + p + m.len - d).contains(&at) {
+                    return true;
+                }
+                i = p + m.len;
+            }
+        }
+    }
+    false
+}
+
+/// A math formula at the start of a text.
+struct MathSrc<'a> {
+    tex: &'a str,
+    /// `$$…$$` (set large) instead of `$…$`.
+    display: bool,
+    /// Bytes including the `$`s.
+    len: usize,
+}
+
+/// The formula `s` starts with. Like pandoc, `$` next to a space or a closing `$` before a
+/// digit is no formula, so prices ("$5 and $6") stay text.
+fn math_at(s: &str) -> Option<MathSrc<'_>> {
+    let d = if s.starts_with("$$") { "$$" } else { "$" };
+    let body = s.strip_prefix(d)?;
+    let end = body.match_indices(d).map(|(i, _)| i).find(|&i| {
+        let escaped = body[..i].ends_with('\\') && !body[..i].ends_with("\\\\");
+        !escaped && (d == "$$" || !body[..i].ends_with(char::is_whitespace))
+    })?;
+    let tex = &body[..end];
+    let after = &body[end + d.len()..];
+    let price = d == "$"
+        && (tex.starts_with(char::is_whitespace)
+            || after.starts_with(|c: char| c.is_ascii_digit()));
+    (!price && !tex.trim().is_empty()).then_some(MathSrc {
+        tex,
+        display: d == "$$",
+        len: end + 2 * d.len(),
+    })
+}
+
+/// A `$$…$$` block `s` starts with: may span lines, nothing after it on its last line.
+fn math_block_at(s: &str) -> Option<MathSrc<'_>> {
+    let m = math_at(s).filter(|m| m.display && !m.tex.contains("```"))?;
+    let rest = s[m.len..].lines().next().unwrap_or("");
+    rest.trim().is_empty().then_some(m)
+}
+
+/// A formula hidden in a `layout`, to be painted over the gap left for it.
+pub struct Placed {
+    /// Char offset right after its first `$`. (The one before it can be the end of the
+    /// previous row when the formula starts a wrapped row.)
+    pub at: usize,
+    /// Gap before the character at `at`.
+    pub gap: f32,
+    pub formula: Rc<Formula>,
+    pub width: f32,
+    /// Height of the text line it is in (its row can be taller).
+    pub line_height: f32,
+    /// A `$$` block with rows of its own.
+    pub block: bool,
+}
+
+/// The formulas hidden in `job`: the only text with letter spacing is their second `$`/char
+/// (see `Writer::formula`).
+pub fn formulas(job: &LayoutJob, th: &Theme) -> Vec<Placed> {
+    let mut out = vec![];
+    for w in job.sections.windows(2) {
+        if w[1].format.extra_letter_spacing <= 0.0 {
+            continue;
+        }
+        let start = w[0].byte_range.start.0;
+        let s = &job.text[start..];
+        let before = job.text[..start].rsplit('\n').next().unwrap_or("");
+        let block = before.trim().is_empty().then(|| math_block_at(s)).flatten();
+        let line = s.split('\n').next().unwrap_or("");
+        let is_block = block.is_some();
+        let Some(m) = block.or_else(|| math_at(line)) else {
+            continue;
+        };
+        let Some(formula) = th.math.get(m.tex, m.display) else {
+            continue;
+        };
+        let n = s[..m.len].split('\n').next().unwrap_or("").chars().count();
+        out.push(Placed {
+            at: job.text[..start].chars().count() + 1,
+            gap: w[1].format.extra_letter_spacing,
+            formula,
+            width: w[1].format.extra_letter_spacing + n as f32 * th.hidden_w(),
+            line_height: w[0].format.line_height.unwrap_or(0.0),
+            block: is_block,
+        });
+    }
+    out
 }
 
 /// Width of the painted task checkbox gap, in font sizes.
@@ -122,8 +273,46 @@ pub fn italic_family() -> FontFamily {
     FontFamily::Name("italic".into())
 }
 
-/// Build the styled layout for `src`. Lines in `reveal` show their markdown markers;
-/// links only show theirs when the cursor/selection (`cursor`, byte range) touches them.
+/// Paint `bg` behind `hits` (sorted byte ranges); the text itself is untouched.
+pub fn highlight(job: &mut LayoutJob, hits: &[Range<usize>], bg: Color32) {
+    if hits.is_empty() {
+        return;
+    }
+    for s in std::mem::take(&mut job.sections) {
+        // splitting the gap of a formula would move it
+        if s.format.extra_letter_spacing > 0.0 {
+            job.sections.push(s);
+            continue;
+        }
+        let (mut at, end) = (s.byte_range.start.0, s.byte_range.end.0);
+        let mut space = s.leading_space;
+        let mut push = |range: Range<usize>, hit: bool| {
+            let mut format = s.format.clone();
+            if hit {
+                format.background = bg;
+            }
+            job.sections.push(LayoutSection {
+                leading_space: std::mem::take(&mut space),
+                byte_range: range.start.into()..range.end.into(),
+                format,
+            });
+        };
+        let first = hits.partition_point(|h| h.end <= at);
+        for h in hits[first..].iter().take_while(|h| h.start < end) {
+            if h.start > at {
+                push(at..h.start, false);
+            }
+            at = h.end.min(end);
+            push(h.start.max(s.byte_range.start.0)..at, true);
+        }
+        if at < end {
+            push(at..end, false);
+        }
+    }
+}
+
+/// Build the styled layout for `src`. Lines in `reveal` show their line markers (`#`, `>`, …);
+/// inline ones (bold, code, links, math…) only show theirs when the cursor/selection (`cursor`, byte range) touches them.
 pub fn layout(
     src: &str,
     reveal: Option<RangeInclusive<usize>>,
@@ -146,13 +335,62 @@ pub fn layout(
         color: Color32::TRANSPARENT,
         ..base.clone()
     };
-    let hidden_w = th.char_w * 0.5 / th.size;
+    let hidden_w = th.hidden_w();
+    // last line of the `$$` block we are in, and the format of its lines
+    let mut block: Option<(usize, TextFormat)> = None;
 
     for (idx, raw) in src.split_inclusive('\n').enumerate() {
         let (line, nl) = match raw.strip_suffix('\n') {
             Some(l) => (l, "\n"),
             None => (raw, ""),
         };
+        if let Some((last, f)) = &block
+            && idx <= *last
+        {
+            job.append(raw, 0.0, f.clone());
+            continue;
+        }
+        let body = line.trim_start();
+        if !in_code
+            && body.starts_with("$$")
+            && let off = body.as_ptr() as usize - src.as_ptr() as usize
+            && let Some(m) = math_block_at(&src[off..])
+        {
+            let last = idx + src[off..off + m.len].matches('\n').count();
+            let shown = reveal
+                .as_ref()
+                .is_some_and(|r| *r.start() <= last && *r.end() >= idx);
+            let formula = th.math.get_if(!shown, m.tex, true);
+            if let Some(formula) = formula {
+                let thin = TextFormat {
+                    line_height: Some(1.0),
+                    ..hidden.clone()
+                };
+                let mut w = Writer {
+                    job: &mut job,
+                    th,
+                    show: false,
+                    src,
+                    cursor: None,
+                };
+                w.push(&line[..line.len() - body.len()], hidden.clone());
+                let first = m.len.min(body.len());
+                w.formula(&body[..first], &formula, &base, 20.0);
+                w.push(&body[first..], hidden.clone());
+                w.push(nl, hidden.clone());
+                block = Some((last, thin));
+            } else {
+                // being edited, or invalid: raw LaTeX, no markdown styling inside
+                let f = TextFormat {
+                    font_id: FontId::monospace(th.size * 0.95),
+                    ..base.clone()
+                };
+                job.append(raw, 0.0, f.clone());
+                block = Some((last, f));
+            }
+            continue;
+        }
+
         // table shown as a grid: hide pipes/whitespace, pad cells to the column edges
         if let Some(t) = tables.iter().find(|t| (t.first..=t.last).contains(&idx)) {
             if idx == t.sep {
@@ -238,21 +476,7 @@ pub fn layout(
                 background: th.code_bg,
                 ..base.clone()
             };
-            if w.show {
-                w.push(line, f.clone());
-            } else {
-                // hide the backticks, keep the language as a small label
-                let ticks = line.len() - line.trim_start().len() + 3;
-                w.push(
-                    &line[..ticks],
-                    TextFormat {
-                        color: Color32::TRANSPARENT,
-                        font_id: FontId::proportional(0.5),
-                        ..f.clone()
-                    },
-                );
-                w.push(&line[ticks..], f.clone());
-            }
+            w.push(line, f.clone());
             w.push(nl, f);
             continue;
         }
@@ -434,6 +658,41 @@ impl Writer<'_> {
         self.push(s, f);
     }
 
+    /// Hide the formula source `s` (one line, at least two chars) and leave a gap of the
+    /// formula's size, with `pad` extra height, for the editor to paint it (`formulas`).
+    fn formula(&mut self, s: &str, formula: &Formula, f: &TextFormat, pad: f32) {
+        let size = f.font_id.size;
+        let width = (formula.size.x * size)
+            .min(self.job.wrap.max_width - 8.0)
+            .max(1.0);
+        let em = width / formula.size.x;
+        let line = f.line_height.unwrap_or(size * 1.6);
+        // room below the baseline stays what the text line has
+        let above = formula.ascent * em + line - self.th.ascent * size;
+        let hidden = TextFormat {
+            font_id: FontId::proportional(0.5),
+            color: Color32::TRANSPARENT,
+            background: Color32::TRANSPARENT,
+            underline: Stroke::NONE,
+            strikethrough: Stroke::NONE,
+            ..f.clone()
+        };
+        // the gap is letter spacing, not `leading_space`: that one is lost when the row wraps
+        let gap = (width - s.chars().count() as f32 * self.th.hidden_w()).max(0.01);
+        let mut ends = s.char_indices().skip(1).map(|(i, c)| i + c.len_utf8());
+        let (one, two) = (1, ends.next().unwrap_or(s.len()));
+        self.push(&s[..one], hidden.clone());
+        self.push(
+            &s[one..two],
+            TextFormat {
+                extra_letter_spacing: gap,
+                line_height: Some(line.max(above).max(formula.size.y * em) + pad),
+                ..hidden.clone()
+            },
+        );
+        self.push(&s[two..], hidden);
+    }
+
     /// Inline markdown: **bold**, *italic*, `code`, ~~strike~~, ==mark==, [[wiki]], [text](url).
     fn inline(&mut self, s: &str, f: &TextFormat) {
         let th = self.th;
@@ -451,10 +710,35 @@ impl Writer<'_> {
                         background: th.code_bg,
                         ..f.clone()
                     };
+                    let line_show = {
+                        let near = self.cursor_near(rest, end + 2);
+                        std::mem::replace(&mut self.show, near)
+                    };
                     self.marker("`", &code);
                     self.push(&rest[1..=end], code.clone());
                     self.marker("`", &code);
+                    self.show = line_show;
                     handled = Some(end + 2);
+                }
+            } else if rest.starts_with('$') {
+                if !s[..i].ends_with('\\')
+                    && let Some(m) = math_at(rest)
+                {
+                    self.push(&s[plain..i], f.clone());
+                    let raw = &rest[..m.len];
+                    let near = self.cursor_near(rest, m.len);
+                    match th.math.get_if(!near, m.tex, m.display) {
+                        Some(formula) => self.formula(raw, &formula, f, 2.0),
+                        // being edited, or invalid: raw LaTeX, no markdown styling inside
+                        None => self.push(
+                            raw,
+                            TextFormat {
+                                font_id: FontId::monospace(f.font_id.size * 0.95),
+                                ..f.clone()
+                            },
+                        ),
+                    }
+                    handled = Some(m.len);
                 }
             } else if rest.starts_with("[[") {
                 if let Some(end) = rest[2..].find("]]") {
@@ -540,10 +824,17 @@ impl Writer<'_> {
                             ..f.clone()
                         },
                     };
+                    let len = m.len() * 2 + end;
+                    // raw `**bold**` only while the cursor is at it
+                    let line_show = {
+                        let near = self.cursor_near(rest, len);
+                        std::mem::replace(&mut self.show, near)
+                    };
                     self.marker(m, f);
                     self.inline(&after[..end], &inner_f);
                     self.marker(m, f);
-                    handled = Some(m.len() * 2 + end);
+                    self.show = line_show;
+                    handled = Some(len);
                     break;
                 }
             }
@@ -660,6 +951,11 @@ mod tests {
             mark_bg: Color32::BROWN,
             size: 15.0,
             char_w: 9.0,
+            ascent: 1.0,
+            math: Math {
+                ctx: Default::default(),
+                cache: Default::default(),
+            },
         }
     }
 
@@ -667,11 +963,128 @@ mod tests {
     #[test]
     fn layout_preserves_text() {
         let src = "# Title\n\nSome **bold**, *it*, `code`, ~~x~~, ==hl== and [[Note|alias]] + [a](http://x).\n\
-                   - item\n- [ ] todo\n- [x] done\n1. one\n> quote\n---\n```rust\nlet a_b = 1;\n```\nsnake_case_name **unclosed\nü **ñ** é\n\n| A | Bé |\n|---|:-:|\n| 1 |  |\n| x | y | extra |";
+                   - item\n- [ ] todo\n- [x] done\n1. one\n> quote\n---\n```rust\nlet a_b = 1;\n```\nsnake_case_name **unclosed\nü **ñ** é\n\n| A | Bé |\n|---|:-:|\n| 1 |  |\n| x | y | extra |\n\n\
+                   Inline $x^2$, $é$, \\$5 $\\nope$ **$a_1$**\n$$\n\n\\frac{a}{b}\n$$\n  $$y$$ \n$$z$$ text\n$$ open";
         for reveal in [None, Some(0..=0), Some(0..=20)] {
             let job = layout(src, reveal, Some(5..5), &th(), 500.0);
             assert_eq!(job.text, src);
         }
+    }
+
+    #[test]
+    fn code_block_lines_shown_whole() {
+        // blank, short and multi-byte lines, also while the closing fence isn't typed yet
+        let src = "```rust\n\n}\né\nlet x;\n";
+        let job = layout(src, None, None, &th(), 500.0);
+        assert_eq!(job.text, src);
+        let hidden: Vec<_> = job
+            .sections
+            .iter()
+            .filter(|s| s.format.color == Color32::TRANSPARENT)
+            .map(|s| s.byte_range.start.0..s.byte_range.end.0)
+            .collect();
+        assert!(hidden.len() == 1 && hidden[0] == (0..3)); // only the fence
+    }
+
+    #[test]
+    fn finds_math() {
+        let tex = |s| math_at(s).map(|m| (m.tex, m.display));
+        assert_eq!(tex("$x^2$ y"), Some(("x^2", false)));
+        assert_eq!(tex("$$a $ b$$"), Some(("a $ b", true)));
+        assert_eq!(tex(r"$a\$b$"), Some((r"a\$b", false))); // escaped
+        for no in ["$5 and $6", "$ x$", "$x $", "$$", "$$$$", "$x", "x"] {
+            assert_eq!(tex(no), None, "{no}");
+        }
+        assert!(math_block_at("$$\nx\n$$  \nnext").is_some());
+        assert!(math_block_at("$$x$$ text").is_none());
+    }
+
+    #[test]
+    fn cursor_in_math() {
+        let src = "a $x$ `$y$`\n$$\n\n$$\nb $é$ c\n```\n$z$\n```";
+        let inside: Vec<usize> = (0..=src.len()).filter(|&at| in_math(src, at)).collect();
+        let at = |s: &str| src.find(s).unwrap();
+        let (x, block, e) = (at("x"), at("\n\n$$"), at("é"));
+        assert_eq!(
+            inside,
+            [x, x + 1, block, block + 1, block + 2, e, e + 1, e + 2]
+        );
+    }
+
+    #[test]
+    fn formulas_hidden_unless_edited() {
+        let th = th();
+        let found = |src: &str, reveal, cursor| {
+            let mut job = layout(src, reveal, cursor, &th, 500.0);
+            assert_eq!(job.text, src);
+            highlight(&mut job, &[0..1, 3..src.len()], Color32::RED); // must not move them
+            let f = formulas(&job, &th);
+            f.iter().map(|f| (f.at - 1, f.block)).collect::<Vec<_>>()
+        };
+        let src = "é $x$ and $y$";
+        assert_eq!(found(src, None, None), [(2, false), (10, false)]);
+        assert_eq!(found(src, Some(0..=0), Some(4..4)), [(10, false)]); // cursor in the first
+        let src = "a\n$$\n\\frac12\n\n$$\nb $$x$$";
+        assert_eq!(found(src, None, None), [(2, true), (19, false)]);
+        assert_eq!(found(src, Some(3..=3), Some(14..14)), [(19, false)]);
+        assert_eq!(found("$\\nope$ `$x$`\n```\n$$x$$\n```", None, None), []);
+    }
+
+    /// egui must put the text after a formula where the painted formula ends, also wrapped.
+    #[test]
+    fn formula_gap_matches_egui() {
+        let ctx = eframe::egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let mut checked = 0;
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let font = FontId::proportional(16.0);
+            let th = Theme {
+                size: 16.0,
+                char_w: ui.fonts_mut(|f| f.glyph_width(&font, '0')),
+                math: Math {
+                    ctx: ui.ctx().clone(),
+                    cache: Default::default(),
+                },
+                ..th()
+            };
+            for (src, after, rows) in [
+                (r"a $\frac{a}{b} + c$ z", 19, 1),
+                (r"some words to fill it up $\frac{a}{b} + c$ z", 42, 2),
+            ] {
+                let job = layout(src, None, None, &th, 250.0);
+                let g = ui.fonts_mut(|f| f.layout_job(job));
+                assert_eq!(g.rows.len(), rows);
+                let pos = |c| g.pos_from_cursor(eframe::egui::text::CCursor::new(c));
+                let f = &formulas(&g.job, &th)[0];
+                assert_eq!(pos(f.at).top(), pos(after).top()); // not split over rows
+                let (from, to) = (pos(f.at).left() - f.gap, pos(after).left());
+                assert!((to - from - f.width).abs() < 2.0, "{from} {to} {}", f.width);
+                assert!(to <= 250.0);
+                checked += 1;
+            }
+        });
+        out.textures_delta.clear(); // egui panics on unhandled ones
+        assert!(checked >= 2);
+    }
+
+    #[test]
+    fn highlight_splits_sections() {
+        let src = "a **bold** é b\n- [ ] todo";
+        let plain = layout(src, None, None, &th(), 500.0);
+        let mut job = plain.clone();
+        // across a marker/text boundary, and a lone later one
+        highlight(&mut job, &[0..6, 11..13], Color32::RED);
+        assert_eq!(job.text, src);
+        let mut at = 0;
+        for s in &job.sections {
+            assert_eq!(s.byte_range.start.0, at); // no gaps, no overlaps
+            at = s.byte_range.end.0;
+            let hit = (0..6).contains(&s.byte_range.start.0) || s.byte_range.start.0 == 11;
+            assert_eq!(s.format.background == Color32::RED, hit);
+        }
+        assert_eq!(at, src.len());
+        let space = |j: &LayoutJob| j.sections.iter().map(|s| s.leading_space).sum::<f32>();
+        assert_eq!(space(&job), space(&plain));
     }
 
     #[test]
@@ -683,12 +1096,20 @@ mod tests {
             .filter(|s| s.format.color == Color32::TRANSPARENT)
             .count();
         assert_eq!(hidden, 2);
-        let job = layout("**bold**", Some(0..=0), None, &th(), 500.0);
-        assert!(
-            job.sections
+        let hidden = |cursor: usize| {
+            let src = "a **bold** ~~s~~ `c` long paragraph";
+            layout(src, Some(0..=0), Some(cursor..cursor), &th(), 500.0)
+                .sections
                 .iter()
-                .all(|s| s.format.color != Color32::TRANSPARENT)
-        );
+                .filter(|s| s.format.color == Color32::TRANSPARENT)
+                .count()
+        };
+        // only the span the cursor touches shows its markers, not the whole line
+        for touching in [2, 5, 10, 11, 14, 17, 20] {
+            assert_eq!(hidden(touching), 4, "{touching}");
+        }
+        assert_eq!(hidden(0), 6);
+        assert_eq!(hidden(30), 6);
     }
 
     #[test]

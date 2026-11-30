@@ -3,8 +3,10 @@
 
 mod dialogs;
 mod editor;
+mod find;
 mod graph;
 mod header;
+mod help;
 mod share;
 mod sidebar;
 mod widgets;
@@ -20,12 +22,15 @@ use dialogs::SearchState;
 use eframe::egui::{self, Key, Margin, Stroke};
 use graph::Graph;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
+    sync::mpsc::{Receiver, TryRecvError, channel},
     time::{Duration, Instant},
 };
 
+/// Below this window width the sidebar hides itself.
+const NARROW: f32 = 620.0;
 /// How long a status message stays in the bottom-right corner.
 const STATUS_SECS: u64 = 4;
 /// Wait this long after launch before loading the embedding model, so the window shows first.
@@ -49,10 +54,16 @@ pub(crate) struct Notefy {
     /// Focus and select the inline title next frame (right after creating a note).
     focus_title: bool,
     sidebar_open: bool,
+    /// Window is under `NARROW` wide; crossing into it hides the sidebar.
+    narrow: bool,
+    /// The sidebar was hidden by going narrow, so widening brings it back.
+    auto_hidden: bool,
     side_view: SideView,
     /// File tree sorted Z→A instead of A→Z.
     sort_desc: bool,
     bookmarks: Vec<PathBuf>,
+    /// Open file picker: what it is for, and where its answer (`None` = cancelled) arrives.
+    picking: Option<(Pick, Receiver<Option<PathBuf>>)>,
     /// Name typed in the "New folder" dialog (`Some` = dialog open).
     new_folder: Option<String>,
     /// File waiting for the "are you sure?" popup.
@@ -60,14 +71,30 @@ pub(crate) struct Notefy {
     /// User picked "Don't remind me again".
     skip_delete_confirm: bool,
     search: SearchState,
+    /// Search text highlighted in the open note, until it is edited, left or Esc is pressed.
+    find: Option<String>,
+    /// Which match of `find` is the current one.
+    find_at: usize,
+    /// The find bar is open.
+    find_bar: bool,
+    /// Scroll to the current `find` match next frame.
+    find_scroll: bool,
     /// Background embedding model for meaning-based search results.
     semantic: Semantic,
+    /// Typeset math formulas.
+    formulas: crate::math::Cache,
     /// Link graph shown instead of the editor (`None` = closed; opening a note closes it).
     graph: Option<Graph>,
     /// When to start the background indexing after launch (`None` = started).
     index_at: Option<Instant>,
     /// Wikilink clicked in the editor, opened in a new tab after the frame.
     pending_link: Option<String>,
+    /// Last cursor (or selection) in each note that was typed in.
+    cursors: HashMap<PathBuf, egui::text::CCursorRange>,
+    /// Note the editor's cursor currently belongs to.
+    cursor_note: Option<PathBuf>,
+    /// The editor had the keyboard and gets it back after popups, buttons, … (until Esc).
+    typing: bool,
     /// Editor cursor to keep restoring while a checkbox click is held (see `editor()`).
     check_hold: Option<egui::text_edit::TextEditState>,
     /// `[[` suggestion popup in the editor.
@@ -79,6 +106,10 @@ pub(crate) struct Notefy {
     status_at: Instant,
     /// Cloud copy + share links (`None` = no `~/.config/notefy/cloud`).
     cloud: Option<Cloud>,
+    /// Help (`Some` = open), showing this page.
+    help: Option<usize>,
+    /// "Insert math expression" popup (`Some` = open).
+    math_picker: Option<help::MathPicker>,
     /// Share dialog (`Some` = open).
     share: Option<share::ShareDialog>,
 }
@@ -91,6 +122,13 @@ struct Tab {
     fwd: Vec<PathBuf>,
     /// Reading mode: the note can't be edited; a click on any link follows it.
     reading: bool,
+}
+
+/// What an open file picker is choosing.
+enum Pick {
+    Vault,
+    /// An image for this note.
+    Image(PathBuf),
 }
 
 /// What the sidebar lists.
@@ -158,12 +196,18 @@ impl Notefy {
             title_edit: String::new(),
             focus_title: false,
             sidebar_open: true,
+            narrow: false,
+            auto_hidden: false,
             side_view: SideView::Files,
             sort_desc: false,
             bookmarks: load_paths("bookmarks"),
+            picking: None,
             new_folder: None,
             pending_delete: None,
             pending_link: None,
+            cursors: HashMap::new(),
+            cursor_note: None,
+            typing: false,
             check_hold: None,
             link: LinkPopup::default(),
             preview: None,
@@ -171,13 +215,20 @@ impl Notefy {
                 recent: load_paths("recent"),
                 ..Default::default()
             },
+            find: None,
+            find_at: 0,
+            find_bar: false,
+            find_scroll: false,
             semantic: Semantic::new(),
+            formulas: Default::default(),
             index_at: None,
             graph: None,
             skip_delete_confirm: config_file("skip_delete_confirm").exists(),
             status: String::new(),
             status_at: Instant::now(),
             cloud: None,
+            help: None,
+            math_picker: None,
             share: None,
         };
         app.refresh();
@@ -208,15 +259,59 @@ impl Notefy {
         self.status_at = Instant::now();
     }
 
-    /// Let the user choose a new root folder, then rescan it.
-    pub(crate) fn pick_vault(&mut self) {
-        let Some(dir) = rfd::FileDialog::new()
-            .set_title("Choose notes folder")
-            .set_directory(&self.vault)
-            .pick_folder()
-        else {
+    /// Show a file picker on its own thread: on the UI thread it would freeze the window, and
+    /// the desktop then reports Notefy as not responding. `picked` handles the answer.
+    fn pick(
+        &mut self,
+        ctx: &egui::Context,
+        what: Pick,
+        show: impl FnOnce() -> Option<PathBuf> + Send + 'static,
+    ) {
+        if self.picking.is_some() {
+            self.flash("A file picker is already open");
             return;
+        }
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(show());
+            ctx.request_repaint();
+        });
+        self.picking = Some((what, rx));
+    }
+
+    /// Apply the file picker's answer once it arrives.
+    fn picked(&mut self, ctx: &egui::Context) {
+        let Some((_, rx)) = &self.picking else { return };
+        let answer = match rx.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            // the thread died: same as cancelled
+            Err(TryRecvError::Disconnected) => None,
+            Ok(a) => a,
         };
+        match (self.picking.take(), answer) {
+            (Some((Pick::Vault, _)), Some(dir)) => self.open_vault(dir),
+            (Some((Pick::Image(note), _)), Some(src)) => {
+                if self.current.as_ref() == Some(&note) {
+                    self.insert_image(ctx, &src);
+                } else {
+                    self.flash("Image not inserted: another note is open now");
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Let the user choose a new root folder.
+    pub(crate) fn pick_vault(&mut self, ctx: &egui::Context) {
+        let dialog = rfd::FileDialog::new()
+            .set_title("Choose notes folder")
+            .set_directory(&self.vault);
+        self.pick(ctx, Pick::Vault, || dialog.pick_folder());
+    }
+
+    /// Switch to the root folder `dir` and scan it.
+    fn open_vault(&mut self, dir: PathBuf) {
         self.commit_title();
         self.save();
         self.vault = dir;
@@ -255,6 +350,7 @@ impl Notefy {
     fn load(&mut self, path: Option<PathBuf>) {
         let before = self.current.clone();
         self.graph = None;
+        self.close_find();
         self.commit_title();
         self.save();
         // `path` may name the note the title edit just renamed (same note in two tabs)
@@ -524,6 +620,16 @@ impl Notefy {
         }
         map(&mut self.bookmarks);
         self.current = self.current.as_deref().and_then(&f);
+        self.cursor_note = self.cursor_note.as_deref().and_then(&f);
+        self.cursors = std::mem::take(&mut self.cursors)
+            .into_iter()
+            .filter_map(|(k, c)| Some((f(&k)?, c)))
+            .collect();
+        if let Some((Pick::Image(note), _)) = &mut self.picking
+            && let Some(p) = f(note)
+        {
+            *note = p;
+        }
         save_paths("bookmarks", &self.bookmarks);
     }
 
@@ -609,6 +715,7 @@ impl Notefy {
     }
 
     /// Global keyboard shortcuts (consumed before any widget sees them).
+    /// Also list them in Help (`help::SHORTCUTS`) and the README.
     fn shortcuts(&mut self, ctx: &egui::Context) {
         use egui::Modifiers as M;
         let ctrl_shift = M::COMMAND | M::SHIFT;
@@ -625,6 +732,9 @@ impl Notefy {
                 i.consume_key(M::COMMAND, Key::Tab),
                 i.consume_key(M::COMMAND, Key::Backslash),
                 i.consume_key(M::COMMAND, Key::E),
+                i.consume_key(M::COMMAND, Key::F),
+                i.consume_key(M::ALT, Key::Space),
+                i.consume_key(M::COMMAND, Key::O),
             ]
         });
         let [
@@ -639,7 +749,23 @@ impl Notefy {
             next,
             sidebar,
             read,
+            find,
+            find_alt,
+            open_folder,
         ] = k;
+        if open_folder {
+            self.pick_vault(ctx);
+        }
+        if find_alt {
+            // Alt+Space also arrives as a typed space
+            ctx.input_mut(|i| {
+                i.events
+                    .retain(|e| !matches!(e, egui::Event::Text(t) if t == " "))
+            });
+        }
+        if find || find_alt {
+            self.open_find(ctx);
+        }
         if read {
             self.toggle_reading();
         }
@@ -693,11 +819,8 @@ impl Notefy {
             return;
         }
         let painter = ui.painter();
-        let galley = painter.layout_no_wrap(
-            parts.join("   ·   "),
-            egui::FontId::proportional(12.0),
-            p.muted,
-        );
+        let max_w = ui.max_rect().width() - 40.0;
+        let galley = widgets::truncated(ui, &parts.join("   ·   "), 12.0, p.muted, max_w);
         let rect = egui::Rect::from_min_size(
             ui.max_rect().right_bottom() - galley.size() - egui::vec2(20.0, 10.0),
             galley.size(),
@@ -725,6 +848,7 @@ impl eframe::App for Notefy {
         let p = self.pal();
         self.shortcuts(&ctx);
         self.cloud_events(&ctx);
+        self.picked(&ctx);
 
         // load the model only once the window is up (a search before that starts it anyway)
         if let Some(at) = self.index_at {
@@ -746,13 +870,24 @@ impl eframe::App for Notefy {
             }
         }
 
+        // narrow window: give the note the room (the sidebar can still be opened by hand)
+        let win_w = ui.available_width();
+        if (win_w < NARROW) != self.narrow {
+            self.narrow = !self.narrow;
+            if self.narrow {
+                self.auto_hidden = std::mem::take(&mut self.sidebar_open);
+            } else if std::mem::take(&mut self.auto_hidden) {
+                self.sidebar_open = true;
+            }
+        }
+
         // the panel may close itself (dragged shut); the hide button sets the field directly
         let before = self.sidebar_open;
         let mut open = before;
         egui::Panel::left("sidebar")
             .resizable(true)
             .default_size(290.0)
-            .size_range(200.0..=520.0)
+            .size_range(200.0..=(win_w - 320.0).clamp(200.0, 520.0))
             .frame(egui::Frame::new().fill(p.panel))
             .show_collapsible(ui, &mut open, |ui| self.sidebar(ui));
         if open != before {
@@ -779,6 +914,16 @@ impl eframe::App for Notefy {
                 if self.graph.is_some() {
                     self.graph_view(ui);
                 } else if self.current.is_some() {
+                    if self.find_bar {
+                        egui::Panel::top("find-bar")
+                            .exact_size(36.0)
+                            .frame(
+                                egui::Frame::new()
+                                    .fill(p.panel)
+                                    .inner_margin(Margin::symmetric(12, 0)),
+                            )
+                            .show(ui, |ui| self.find_bar(ui));
+                    }
                     self.editor(ui);
                 } else {
                     self.empty_tab(ui);
@@ -791,6 +936,8 @@ impl eframe::App for Notefy {
         self.new_folder_dialog(&ctx);
         self.search_popup(&ctx);
         self.share_dialog(&ctx);
+        self.help_dialog(&ctx);
+        self.math_picker(&ctx);
     }
 
     fn on_exit(&mut self) {
@@ -802,8 +949,8 @@ impl eframe::App for Notefy {
 const WELCOME: &str = r#"A tiny, fast, **Markdown-first** notes app written in Rust.
 
 ## Shortcuts
-- `Ctrl+N` — new note, `Ctrl+S` — save (autosave is on, too)
-- `Ctrl+Space` — search files
+- `Ctrl+N` — new note, `Ctrl+O` — open another folder, `Ctrl+S` — save (autosave is on, too)
+- `Ctrl+Space` — search files and their text, `Ctrl+F` / `Alt+Space` — find in this note
 - `Ctrl+T` / `Ctrl+W` — new / close tab, `Ctrl+Tab` — next tab
 - `Alt+←` / `Alt+→` — back / forward
 - `Ctrl+\` — toggle the sidebar, `Ctrl+E` — reading mode
@@ -812,7 +959,7 @@ const WELCOME: &str = r#"A tiny, fast, **Markdown-first** notes app written in R
 ## Links
 Link notes Obsidian-style: type `[[` to pick a note, e.g. [[Ideas]]. **Click** it to open it in a new tab, **Ctrl+click** to preview.
 
-Markdown renders *live* as you type: **bold**, *italic*, `code`, ~~strike~~, ==highlight==.
+Markdown renders *live* as you type: **bold**, *italic*, `code`, ~~strike~~, ==highlight==, math $e^{i\pi} + 1 = 0$.
 
 - [ ] a task
 - [x] a done task

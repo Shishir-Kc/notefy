@@ -8,7 +8,10 @@ use eframe::egui::{self, CornerRadius, RichText, Stroke};
 
 /// Widest a tab gets; tabs shrink (down to `TAB_MIN`) when many are open.
 const TAB_MAX: f32 = 220.0;
-const TAB_MIN: f32 = 70.0;
+// shortcut: ~10 tabs fit a 400px pane, past that they run off the edge; scroll the strip if that bites
+const TAB_MIN: f32 = 32.0;
+/// Narrower than this, only the active tab has room for a close button.
+const TAB_CLOSE_MIN: f32 = 60.0;
 
 impl Notefy {
     pub(crate) fn tab_strip(&mut self, ui: &mut egui::Ui) {
@@ -76,7 +79,14 @@ impl Notefy {
                 .and_then(|t| t.file_stem())
                 .map_or("New tab".into(), |s| s.to_string_lossy().into_owned());
             let color = if active { p.text } else { p.muted };
-            let galley = truncated(ui, &title, 13.5, color, tab_w - 44.0);
+            let has_close = active || tab_w >= TAB_CLOSE_MIN;
+            let galley = truncated(
+                ui,
+                &title,
+                13.5,
+                color,
+                tab_w - if has_close { 44.0 } else { 16.0 },
+            );
             let pos = egui::pos2(r.left() + 12.0, r.center().y - galley.size().y / 2.0);
             ui.painter().galley(pos, galley, color);
 
@@ -84,20 +94,24 @@ impl Notefy {
                 egui::pos2(r.right() - 18.0, r.center().y),
                 egui::Vec2::splat(20.0),
             );
-            let xb = ui.allocate_rect(xr, egui::Sense::click());
-            if active || resp.hovered() || xb.hovered() {
-                if xb.hovered() {
-                    ui.painter().rect_filled(xr, 4.0, p.surface);
+            let mut x_clicked = false;
+            if has_close {
+                let xb = ui.allocate_rect(xr, egui::Sense::click());
+                if active || resp.hovered() || xb.hovered() {
+                    if xb.hovered() {
+                        ui.painter().rect_filled(xr, 4.0, p.surface);
+                    }
+                    ui.painter().text(
+                        xr.center(),
+                        egui::Align2::CENTER_CENTER,
+                        icon::CLOSE,
+                        egui::FontId::proportional(13.0),
+                        if xb.hovered() { p.text } else { p.muted },
+                    );
                 }
-                ui.painter().text(
-                    xr.center(),
-                    egui::Align2::CENTER_CENTER,
-                    icon::CLOSE,
-                    egui::FontId::proportional(13.0),
-                    if xb.hovered() { p.text } else { p.muted },
-                );
+                x_clicked = xb.on_hover_text("Close tab (Ctrl+W)").clicked();
             }
-            if xb.on_hover_text("Close tab (Ctrl+W)").clicked() || resp.middle_clicked() {
+            if x_clicked || resp.middle_clicked() {
                 close = Some(i);
             } else if resp.clicked() {
                 switch = Some(i);
@@ -129,6 +143,7 @@ impl Notefy {
         let reading = self.reading();
         let mut pick_image = false;
         let mut share = false;
+        let mut math = false;
         let mut table: Option<(usize, usize)> = None;
 
         ui.horizontal_centered(|ui| {
@@ -146,11 +161,29 @@ impl Notefy {
                 .strip_prefix(&self.vault)
                 .unwrap_or(cur)
                 .with_extension("");
-            let parts: Vec<String> = rel
+            let mut parts: Vec<String> = rel
                 .components()
                 .map(|c| c.as_os_str().to_string_lossy().into_owned())
                 .collect();
             ui.spacing_mut().item_spacing.x = 6.0;
+            // keep clear of the three buttons on the right: drop leading folders, then cut the name
+            let room = ui.available_width() - 3.0 * ICON_BTN - 24.0;
+            let width = |s: &str| truncated(ui, s, 13.5, p.text, f32::INFINITY).size().x;
+            let sep = width("/") + 12.0;
+            let full: f32 = parts.iter().map(|s| width(s) + sep).sum::<f32>() - sep;
+            let name_w = parts.last().map_or(0.0, |s| width(s));
+            let mut lead = full - name_w;
+            let mut first = 0;
+            while first + 1 < parts.len() && lead + name_w > room {
+                lead -= width(&parts[first]) + sep;
+                first += 1;
+                if first == 1 {
+                    lead += width("…") + sep;
+                }
+            }
+            if first > 0 {
+                parts.splice(..first, ["…".to_string()]);
+            }
             for (k, part) in parts.iter().enumerate() {
                 if k > 0 {
                     ui.label(
@@ -160,11 +193,9 @@ impl Notefy {
                     );
                 }
                 let last = k + 1 == parts.len();
-                ui.label(
-                    RichText::new(part)
-                        .size(13.5)
-                        .color(if last { p.text } else { p.muted }),
-                );
+                let color = if last { p.text } else { p.muted };
+                let max_w = if last { room - lead } else { f32::INFINITY };
+                ui.label(truncated(ui, part, 13.5, color, max_w));
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -181,6 +212,13 @@ impl Notefy {
                                 .clicked()
                             {
                                 pick_image = true;
+                                ui.close();
+                            }
+                            if ui
+                                .button(format!("{}  Insert math expression", icon::MATH))
+                                .clicked()
+                            {
+                                math = true;
                                 ui.close();
                             }
                             ui.menu_button(format!("{}  Insert table", icon::TABLE), |ui| {
@@ -238,7 +276,10 @@ impl Notefy {
             self.insert_at_cursor(&ctx, &table_markdown(rows, cols), true);
         }
         if pick_image {
-            self.insert_image(&ctx);
+            self.pick_image(&ctx);
+        }
+        if math {
+            self.math_picker = Some(Default::default());
         }
         if share {
             self.open_share();

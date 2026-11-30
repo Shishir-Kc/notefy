@@ -1,6 +1,7 @@
 //! The live-preview editor: text input, `[[` link suggestions, link clicks,
 //! Ctrl+click previews and inserting text/images/tables at the cursor.
 
+use super::widgets::{fit_width, note_row_text};
 use super::*;
 use crate::{icon, live, vault::*};
 use eframe::egui::{self, Color32, FontId, Key, Margin, RichText, Stroke};
@@ -17,6 +18,49 @@ impl Notefy {
             mark_bg: p.link.gamma_multiply(0.25),
             size: 16.0,
             char_w: ctx.fonts_mut(|f| f.glyph_width(&FontId::proportional(16.0), '0')),
+            ascent: ctx.fonts_mut(|f| {
+                let g = f.layout_no_wrap("x".into(), FontId::proportional(16.0), p.text);
+                g.rows[0].glyphs[0].pos.y / 16.0
+            }),
+            math: crate::math::Math {
+                ctx: ctx.clone(),
+                cache: self.formulas.clone(),
+            },
+        }
+    }
+
+    /// Put the cursor back where it was in this note, and the keyboard back in the editor
+    /// once nothing else (popup, dialog, text box) uses it.
+    fn restore_cursor(&mut self, ctx: &egui::Context) {
+        let id = editor_id();
+        let saved = self.current.as_ref().and_then(|p| self.cursors.get(p));
+        if self.cursor_note != self.current {
+            // a fresh state also keeps Ctrl+Z from bringing back another note's text
+            let mut st = egui::text_edit::TextEditState::default();
+            st.cursor.set_char_range(saved.copied());
+            st.store(ctx, id);
+            self.cursor_note = self.current.clone();
+        }
+        let focus = ctx.memory(|m| m.focused());
+        if focus == Some(id) {
+            self.typing = true;
+        }
+        if !self.typing || focus == Some(id) || self.reading() || saved.is_none() {
+            return;
+        }
+        let busy = ctx.memory(|m| m.top_modal_layer().is_some()) || egui::Popup::is_any_open(ctx);
+        // Esc in the text itself means leaving it; Esc on something open only closes that
+        let closing = self.find.is_some() || self.find_bar || self.preview.is_some();
+        let left =
+            ctx.memory(|m| m.had_focus_last_frame(id)) && ctx.input(|i| i.key_pressed(Key::Escape));
+        if left && !closing && !busy {
+            self.typing = false;
+        } else if focus.is_none() && !busy {
+            ctx.memory_mut(|m| m.request_focus(id));
+            ctx.request_repaint();
+        } else {
+            // nothing else repaints when the popup or text box goes away
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
     }
 
@@ -25,6 +69,7 @@ impl Notefy {
         let p = self.pal();
         let id = editor_id();
         let ctx = ui.ctx().clone();
+        self.restore_cursor(&ctx);
 
         // Lines touched by the cursor/selection show their raw markdown markers
         // (never in reading mode, which always shows the rendered note).
@@ -120,14 +165,28 @@ impl Notefy {
         }) {
             ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
         }
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.close_find();
+        }
+        let find_at = self.find_at;
+        let find = self.find.clone().unwrap_or_default();
         let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| {
-            let job = live::layout(
+            let mut job = live::layout(
                 text.as_str(),
                 reveal.clone(),
                 sel_bytes.clone(),
                 &theme,
                 wrap,
             );
+            let hits = find_all(text.as_str(), &find);
+            live::highlight(&mut job, &hits, p.link.gamma_multiply(0.3));
+            if let Some(cur) = hits.get(find_at) {
+                live::highlight(
+                    &mut job,
+                    std::slice::from_ref(cur),
+                    p.link.gamma_multiply(0.6),
+                );
+            }
             ui.fonts_mut(|f| f.layout_job(job))
         };
 
@@ -191,8 +250,14 @@ impl Notefy {
                     if !tables.is_empty() {
                         draw_table_grids(ui, &out, &tables, p.border);
                     }
+                    draw_formulas(ui, &out.galley, out.galley_pos, &theme);
                     let boxes = draw_checkboxes(ui, &out, &self.buffer, &reveal, &theme, p.bg);
                     let r = &out.response.response;
+                    if r.has_focus()
+                        && let (Some(note), Some(c)) = (&self.current, out.cursor_range)
+                    {
+                        self.cursors.insert(note.clone(), c);
+                    }
                     // clicking a checkbox ticks it; the cursor stays put so the line stays rendered
                     let on_box = |pos: Option<egui::Pos2>| {
                         pos.and_then(|pos| boxes.iter().find(|(b, _)| b.contains(pos)))
@@ -231,7 +296,20 @@ impl Notefy {
                         st.clone().store(ui.ctx(), id);
                         self.check_hold = Some(st);
                     }
+                    if std::mem::take(&mut self.find_scroll)
+                        && let Some(m) = find_all(&self.buffer, &find).get(find_at)
+                    {
+                        let ch = self.buffer[..m.start].chars().count();
+                        let at = out.galley.pos_from_cursor(egui::text::CCursor::new(ch));
+                        ui.scroll_to_rect(
+                            at.translate(out.galley_pos.to_vec2()),
+                            Some(egui::Align::Center),
+                        );
+                    }
                     if r.changed() {
+                        if !self.find_bar {
+                            self.find = None;
+                        }
                         self.dirty = true;
                         self.last_edit = Instant::now();
                     }
@@ -289,10 +367,12 @@ impl Notefy {
                                     .corner_radius(6)
                                     .inner_margin(Margin::same(6))
                                     .show(ui, |ui| {
-                                        ui.set_width(300.0);
+                                        ui.set_width(fit_width(ui.ctx(), 340.0));
+                                        ui.spacing_mut().item_spacing.y = 0.0;
+                                        const ROW: f32 = 30.0;
                                         // explicit height (see search_popup): grows with the results
                                         let list_h =
-                                            (self.link.results.len() as f32 * 32.0).min(260.0);
+                                            (self.link.results.len() as f32 * ROW).min(260.0);
                                         egui::ScrollArea::vertical()
                                             .max_height(list_h)
                                             .min_scrolled_height(list_h)
@@ -312,32 +392,35 @@ impl Notefy {
                                                         .map(|d| d.to_string_lossy().into_owned())
                                                         .unwrap_or_default();
                                                     let active = i == self.link.sel;
-                                                    let r = ui.add_sized(
-                                                        [ui.available_width(), 26.0],
-                                                        egui::Button::selectable(
-                                                            active,
-                                                            RichText::new(format!(
-                                                                "{}  {name}",
-                                                                icon::FILE
-                                                            ))
-                                                            .color(if active {
-                                                                p.link
-                                                            } else {
-                                                                p.text
-                                                            }),
+                                                    let (rect, r) = ui.allocate_exact_size(
+                                                        egui::vec2(ui.available_width(), ROW),
+                                                        egui::Sense::click(),
+                                                    );
+                                                    if active || r.hovered() {
+                                                        ui.painter()
+                                                            .rect_filled(rect, 4.0, p.surface);
+                                                    }
+                                                    let color =
+                                                        if active { p.link } else { p.text };
+                                                    ui.painter().text(
+                                                        egui::pos2(
+                                                            rect.left() + 16.0,
+                                                            rect.center().y,
                                                         ),
+                                                        egui::Align2::CENTER_CENTER,
+                                                        icon::FILE,
+                                                        FontId::proportional(14.0),
+                                                        color,
                                                     );
                                                     // folder hint tells same-named notes apart
-                                                    if !folder.is_empty() {
-                                                        ui.painter().text(
-                                                            r.rect.right_center()
-                                                                - egui::vec2(8.0, 0.0),
-                                                            egui::Align2::RIGHT_CENTER,
-                                                            &folder,
-                                                            FontId::proportional(11.5),
-                                                            p.muted,
-                                                        );
-                                                    }
+                                                    note_row_text(
+                                                        ui,
+                                                        &r,
+                                                        rect.left() + 32.0..rect.right() - 10.0,
+                                                        (&name, &folder),
+                                                        (14.5, color),
+                                                        active,
+                                                    );
                                                     if active && (up || down) {
                                                         r.scroll_to_me(None);
                                                     }
@@ -432,6 +515,17 @@ impl Notefy {
         self.link.last_query = None;
     }
 
+    /// The editor's selection (or cursor) as byte offsets, `from <= to`; the end if never focused.
+    pub(crate) fn cursor_bytes(&self, ctx: &egui::Context) -> (usize, usize) {
+        let at = |c| char_to_byte(&self.buffer, c);
+        egui::text_edit::TextEditState::load(ctx, editor_id())
+            .and_then(|st| st.cursor.char_range())
+            .map_or((self.buffer.len(), self.buffer.len()), |r| {
+                let (x, y) = (r.primary.index.0, r.secondary.index.0);
+                (at(x.min(y)), at(x.max(y)))
+            })
+    }
+
     /// Insert `text` at the editor cursor (replacing any selection), then refocus the editor.
     /// `block` puts it on its own lines, separated by a blank line (needed for tables).
     pub(crate) fn insert_at_cursor(&mut self, ctx: &egui::Context, text: &str, block: bool) {
@@ -473,24 +567,26 @@ impl Notefy {
         self.last_edit = Instant::now();
     }
 
-    /// Pick an image file and insert a Markdown link to it. Images outside the
-    /// vault are copied into `<vault>/attachments/` first.
-    pub(crate) fn insert_image(&mut self, ctx: &egui::Context) {
+    /// Let the user choose an image for the open note.
+    pub(crate) fn pick_image(&mut self, ctx: &egui::Context) {
         let Some(note) = self.current.clone() else {
             return;
         };
-        let Some(src) = rfd::FileDialog::new()
-            .set_title("Insert image")
-            .add_filter(
-                "Images",
-                &["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp"],
-            )
-            .pick_file()
-        else {
+        let dialog = rfd::FileDialog::new().set_title("Insert image").add_filter(
+            "Images",
+            &["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp"],
+        );
+        self.pick(ctx, Pick::Image(note), || dialog.pick_file());
+    }
+
+    /// Insert a Markdown link to the image `src`. Images outside the vault are copied
+    /// into `<vault>/attachments/` first.
+    pub(crate) fn insert_image(&mut self, ctx: &egui::Context, src: &Path) {
+        let Some(note) = self.current.clone() else {
             return;
         };
         let target = if src.starts_with(&self.vault) {
-            src.clone()
+            src.to_path_buf()
         } else {
             let dir = self.vault.join("attachments");
             let stem = src
@@ -508,7 +604,7 @@ impl Notefy {
                 dest = dir.join(format!("{stem} {i}.{ext}"));
                 i += 1;
             }
-            if let Err(e) = fs::create_dir_all(&dir).and_then(|_| fs::copy(&src, &dest)) {
+            if let Err(e) = fs::create_dir_all(&dir).and_then(|_| fs::copy(src, &dest)) {
                 self.status = format!("Image copy failed: {e}");
                 return;
             }
@@ -583,18 +679,20 @@ impl Notefy {
                     .corner_radius(6)
                     .inner_margin(Margin::same(14))
                     .show(ui, |ui| {
-                        ui.set_width(PREVIEW_W);
+                        let w = fit_width(ctx, PREVIEW_W);
+                        ui.set_width(w);
                         ui.label(RichText::new(&pv.title).size(15.0).strong());
                         ui.separator();
                         // lay out first so the popup is sized to this note, not the last one
-                        let job = live::layout(&pv.body, None, None, &theme, PREVIEW_W);
+                        let job = live::layout(&pv.body, None, None, &theme, w);
                         let galley = ui.fonts_mut(|f| f.layout_job(job));
                         let h = galley.size().y.min(body_h);
                         egui::ScrollArea::vertical()
                             .max_height(h)
                             .min_scrolled_height(h)
                             .show(ui, |ui| {
-                                ui.label(galley);
+                                let r = ui.label(galley.clone());
+                                draw_formulas(ui, &galley, r.rect.min, &theme);
                             });
                     });
             });
@@ -692,6 +790,32 @@ fn draw_checkboxes(
     boxes
 }
 
+/// Paint the math formulas over the gaps `live::layout` left for them.
+fn draw_formulas(ui: &egui::Ui, galley: &egui::Galley, pos: egui::Pos2, th: &live::Theme) {
+    for f in live::formulas(&galley.job, th) {
+        let row = galley
+            .pos_from_cursor(egui::text::CCursor::new(f.at))
+            .translate(pos.to_vec2());
+        let em = f.width / f.formula.size.x;
+        let size = f.formula.size * em;
+        let min = if f.block {
+            let room = galley.job.wrap.max_width;
+            egui::pos2(pos.x + (room - size.x) / 2.0, row.center().y - size.y / 2.0)
+        } else {
+            // text sits at the bottom of a row made taller by a formula
+            let baseline = row.bottom() - f.line_height + th.ascent * em;
+            let top = (baseline - f.formula.ascent * em).min(row.bottom() - size.y);
+            egui::pos2(row.left() - f.gap, top)
+        };
+        ui.painter().image(
+            f.formula.texture.id(),
+            egui::Rect::from_min_size(min, size),
+            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+            th.text,
+        );
+    }
+}
+
 pub(crate) fn char_to_byte(s: &str, c: usize) -> usize {
     s.char_indices().nth(c).map_or(s.len(), |(b, _)| b)
 }
@@ -705,4 +829,95 @@ fn title_id() -> egui::Id {
 
 pub(crate) fn editor_id() -> egui::Id {
     egui::Id::unique("notefy-editor")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::text::{CCursor, CCursorRange};
+
+    #[test]
+    fn cursor_survives_other_widgets_and_notes() {
+        let dir = std::env::temp_dir().join(format!("notefy-cursor-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.md"), dir.join("b.md"));
+        fs::write(&a, "hello world").unwrap();
+        fs::write(&b, "other").unwrap();
+        let mut app = Notefy::with_vault(dir.clone());
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let frame = |app: &mut Notefy, events: Vec<egui::Event>, modal: bool| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                app.editor(ui);
+                if modal {
+                    egui::Modal::new(egui::Id::unique("m")).show(ui.ctx(), |ui| ui.label("x"));
+                }
+            });
+            out.textures_delta.clear();
+        };
+        let focused = || ctx.memory(|m| m.has_focus(editor_id()));
+        let at = |app: &Notefy| app.cursor_bytes(&ctx).0;
+        let typed = |s: &str| vec![egui::Event::Text(s.into())];
+        let blur = || ctx.memory_mut(|m| m.stop_text_input());
+
+        app.open(a.clone());
+        frame(&mut app, vec![], false);
+        assert!(!focused()); // never typed here: don't grab the keyboard
+        let mut st = egui::text_edit::TextEditState::default();
+        st.cursor
+            .set_char_range(Some(CCursorRange::one(CCursor::new(5))));
+        st.store(&ctx, editor_id());
+        ctx.memory_mut(|m| m.request_focus(editor_id()));
+        frame(&mut app, vec![], false);
+        frame(&mut app, vec![], false);
+
+        // a button or popup took the focus: it comes back, and typing goes on in place
+        blur();
+        frame(&mut app, vec![], false);
+        frame(&mut app, typed("!"), false);
+        assert_eq!(app.buffer, "hello! world");
+
+        // not while a dialog is open
+        frame(&mut app, vec![], true);
+        blur();
+        for _ in 0..3 {
+            frame(&mut app, vec![], true);
+        }
+        assert!(!focused());
+        for _ in 0..3 {
+            frame(&mut app, vec![], false);
+        }
+        assert!(focused());
+
+        // each note has its own cursor, also after a rename
+        app.open(b.clone());
+        frame(&mut app, vec![], false);
+        app.open(a.clone());
+        frame(&mut app, vec![], false);
+        assert_eq!(at(&app), 6);
+        app.rename_current("c");
+        frame(&mut app, vec![], false);
+        assert_eq!(at(&app), 6);
+
+        // Esc leaves the text for good
+        let esc = egui::Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        frame(&mut app, vec![], false);
+        assert!(focused());
+        frame(&mut app, vec![esc], false);
+        frame(&mut app, vec![], false);
+        assert!(!focused());
+        app.dirty = false;
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

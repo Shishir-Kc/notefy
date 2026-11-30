@@ -26,8 +26,12 @@ cargo clippy           # keep it warning-free
 | `src/app/graph.rs` | Graph view of `[[links]]` (force layout, pan/zoom, click to open), drawn in place of the editor. |
 | `src/app/share.rs` | Share dialog (note or whole vault, link or access code, read-only or editable) and applying cloud events, incl. web edits (taken if our copy is unchanged, else saved as `<name> (web edit).md`). |
 | `src/app/dialogs.rs` | Ctrl+Space search modal, delete confirmation, "New folder" prompt. |
+| `src/app/find.rs` | Find bar (Ctrl+F / Alt+Space) for the open note. |
+| `src/app/help.rs` | Help modal (shortcuts, math expression docs) and the "Insert math expression" search. |
 | `src/app/widgets.rs` | Shared widgets: `icon_button`, `truncated` labels. |
 | `src/live.rs` | Markdown → styled `LayoutJob` (no egui widgets), link detection (`link_at`, `link_query`). Pure functions, well tested. |
+| `src/math.rs` | LaTeX formulas (`$…$`, `$$…$$`) → cached textures via RaTeX. `live.rs` hides the source and leaves a gap, `editor.rs` (`draw_formulas`) paints over it. |
+| `src/math_ref.rs` | The math expression list (`assets/math.txt`) and its search. A test typesets every entry. |
 | `src/vault.rs` | Disk side: `scan_dir` (tree + note list), `move_path`, `search_notes`. No UI. |
 | `src/cloud.rs` | Worker thread talking to `backend/`: uploads on save/rename/move/delete, pulls web edits on open, share-link API. Off unless `~/.config/notefy/cloud` (URL, token) exists. No UI. |
 | `src/semantic.rs` | Meaning-based search: EmbeddingGemma (via `fastembed`) on a worker thread, index saved to `<vault>/.notefy/embeddings.bin`. No UI. |
@@ -43,8 +47,8 @@ Keep that pattern: new UI piece → new file in `src/app/`, methods on `Notefy`.
 - **`live::layout` must reproduce the source text exactly** (`job.text == src`). Hidden
   markdown markers are drawn tiny/transparent, never removed, otherwise cursor positions
   drift. The `layout_preserves_text` test guards this; extend it when adding syntax.
-- **Reveal rules:** most markers show on the cursor's line (`reveal`); links show raw only
-  when the cursor/selection touches them (`cursor`, bytes). Clicking a collapsed link opens
+- **Reveal rules:** line markers (`#`, `>`, …) show on the cursor's line (`reveal`); inline ones
+  (bold, code, links, math…) only when the cursor/selection touches them (`cursor`, bytes). Clicking a collapsed link opens
   it; clicking one the cursor is already in just edits it (`editor()` click handler).
   Reading mode (`Tab::reading`) disables both reveals and hands the `TextEdit` a `&str`
   (read-only buffer), so clicks still give a cursor for link hit-testing.
@@ -55,6 +59,9 @@ Keep that pattern: new UI piece → new file in `src/app/`, methods on `Notefy`.
 - **Popups/modals (`egui::Area`, `Modal`) lay out inside last frame's size**, so a
   `ScrollArea` in one never grows when its content does. Give it an explicit height from
   the content (`max_height(h).min_scrolled_height(h)`), like `search_popup` does.
+- **Never block the UI thread** (file pickers, network): the desktop reports the app as not
+  responding. Pickers go through `pick`/`picked`.
+- **Don't call `live::layout` inside `fonts_mut`**: it may typeset formulas, which deadlocks.
 - **Never mutate `self` while a borrow from a UI closure is live** — collect the action
   (e.g. `pending_link`, `chosen`, `to_open`) and apply it after the closure.
 - **Tabs:** `tabs` is never empty and `current == tabs[active].path`. Only `load()` changes

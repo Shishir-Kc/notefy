@@ -1,6 +1,7 @@
 //! "Share" dialog (link for the open note or the whole vault, optional access code and
 //! editing), plus applying cloud events: share-link replies and edits made on the web.
 
+use super::widgets::fit_width;
 use super::*;
 use crate::{
     cloud::{self, Event, Job, ShareInfo},
@@ -184,7 +185,10 @@ impl Notefy {
                     .inner_margin(Margin::same(20)),
             )
             .show(ctx, |ui| {
-                ui.set_width(440.0);
+                ui.set_width(fit_width(ctx, 440.0));
+                // taller than a short window: scroll, so Close stays reachable
+                let max_h = ctx.content_rect().height() - 60.0;
+                egui::ScrollArea::vertical().max_height(max_h).min_scrolled_height(max_h).show(ui, |ui| {
                 ui.label(RichText::new(format!("{}  Share", icon::SHARE)).size(16.0).strong());
                 ui.add_space(10.0);
                 if !has_cloud {
@@ -288,6 +292,7 @@ impl Notefy {
                         }
                     });
                 });
+                });
             });
         if modal.should_close() {
             close = true; // Esc or click outside
@@ -324,7 +329,6 @@ fn share_row(ui: &mut egui::Ui, p: &Palette, s: &ShareInfo, stop: &mut Option<St
         } else {
             format!("{}  {}", icon::FILE, s.path.trim_end_matches(".md"))
         };
-        ui.label(what);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
                 .button(RichText::new("Stop").color(p.muted))
@@ -344,6 +348,10 @@ fn share_row(ui: &mut egui::Ui, p: &Palette, s: &ShareInfo, stop: &mut Option<St
             {
                 ui.ctx().copy_text(s.code.clone());
             }
+            // last, so a long path gives way to the buttons
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(what).truncate());
+            });
         });
     });
     let access = match (s.edit, s.code.is_empty()) {

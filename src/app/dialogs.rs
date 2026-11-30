@@ -1,9 +1,10 @@
 //! Modal popups: Ctrl+Space file search and the delete confirmation.
 
+use super::widgets::{fit_width, note_row_text, snippet_text};
 use super::*;
 use crate::{config::*, icon, vault::*};
 use eframe::egui::{self, Color32, FontId, Key, Margin, RichText, Stroke};
-use std::path::PathBuf;
+use std::{collections::HashMap, fs, ops::Range, path::PathBuf};
 
 #[derive(Default)]
 pub(crate) struct SearchState {
@@ -12,6 +13,8 @@ pub(crate) struct SearchState {
     /// Query the cached `results` were computed for.
     pub(crate) last_query: Option<String>,
     pub(crate) results: Vec<PathBuf>,
+    /// Matching line (and the match in it) of results whose name doesn't contain the query.
+    pub(crate) snippets: HashMap<PathBuf, (String, Range<usize>)>,
     /// Waiting for the semantic worker to answer `query`.
     pub(crate) pending: bool,
     pub(crate) sel: usize,
@@ -31,6 +34,17 @@ impl Notefy {
         // recompute matches only when the query changes
         if self.search.last_query.as_deref() != Some(self.search.query.as_str()) {
             self.search.results = search_notes(&self.notes, &self.search.query);
+            let q = self.search.query.trim().to_lowercase();
+            self.search.snippets = self
+                .search
+                .results
+                .iter()
+                .filter(|p| {
+                    let name = p.file_stem().unwrap_or_default().to_string_lossy();
+                    !name.to_lowercase().contains(&q)
+                })
+                .filter_map(|p| Some((p.clone(), snippet(&fs::read_to_string(p).ok()?, &q)?)))
+                .collect();
             self.search.last_query = Some(self.search.query.clone());
             self.search.sel = 0;
             self.search.pending = !self.search.query.trim().is_empty();
@@ -111,7 +125,7 @@ impl Notefy {
                     .inner_margin(Margin::symmetric(18, 18)),
             )
             .show(ctx, |ui| {
-                ui.set_width(440.0);
+                ui.set_width(fit_width(ctx, 440.0));
                 ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
 
                 // --- prompt (no box, like the Omarchy menu)
@@ -147,7 +161,10 @@ impl Notefy {
                 const ROW: f32 = 46.0;
                 // explicit height: an Area lays out inside last frame's size, so the
                 // list would stay as small as the "type to search" message otherwise
-                let list_h = (list.len() as f32 * ROW).min(ROW * 9.0);
+                let list_h = (list.len() as f32 * ROW)
+                    .min(ROW * 9.0)
+                    // short window: keep the list on screen (popup top, prompt and margins take ~210px)
+                    .min((ctx.content_rect().height() - 210.0).max(ROW));
                 egui::ScrollArea::vertical()
                     .max_height(list_h)
                     .min_scrolled_height(list_h)
@@ -192,14 +209,7 @@ impl Notefy {
                                 FontId::proportional(15.0),
                                 color,
                             );
-                            painter.text(
-                                egui::pos2(rect.left() + 48.0, cy),
-                                egui::Align2::LEFT_CENTER,
-                                &name,
-                                FontId::proportional(15.0),
-                                color,
-                            );
-                            let mut right = rect.right() - 16.0;
+                            let right = rect.right() - 16.0;
                             painter.text(
                                 egui::pos2(right, cy),
                                 egui::Align2::RIGHT_CENTER,
@@ -207,16 +217,22 @@ impl Notefy {
                                 FontId::proportional(11.0),
                                 p.muted,
                             );
-                            right -= 22.0;
-                            if !folder.is_empty() {
-                                painter.text(
-                                    egui::pos2(right, cy),
-                                    egui::Align2::RIGHT_CENTER,
-                                    &folder,
-                                    FontId::proportional(12.0),
-                                    p.muted,
-                                );
+                            // a text match: name on the upper half, the matching line below
+                            let x = rect.left() + 48.0..right - 22.0;
+                            let mut name_row = resp.clone();
+                            if let Some((line, hit)) = self.search.snippets.get(path) {
+                                let (top, bottom) = rect.split_top_bottom_at_fraction(0.52);
+                                name_row.rect = top;
+                                snippet_text(ui, bottom, x.clone(), line, hit);
                             }
+                            note_row_text(
+                                ui,
+                                &name_row,
+                                x,
+                                (&name, &folder),
+                                (15.0, color),
+                                active,
+                            );
                             if resp.clicked() {
                                 chosen = Some(path.clone());
                             }
@@ -233,7 +249,13 @@ impl Notefy {
             self.search.recent.truncate(8);
             save_paths("recent", &self.search.recent);
             self.search.open = false;
+            let find = self.search.snippets.contains_key(&path);
             self.open(path);
+            if find {
+                self.find = Some(self.search.query.clone());
+                self.find_at = 0;
+                self.find_scroll = true;
+            }
         } else if close {
             self.search.open = false;
         }
@@ -260,7 +282,7 @@ impl Notefy {
                     .inner_margin(Margin::same(20)),
             )
             .show(ctx, |ui| {
-                ui.set_max_width(420.0);
+                ui.set_max_width(fit_width(ctx, 420.0));
                 ui.label(
                     RichText::new(format!("{}  Delete note", icon::TRASH))
                         .size(16.0)
@@ -332,7 +354,7 @@ impl Notefy {
                     .inner_margin(Margin::same(20)),
             )
             .show(ctx, |ui| {
-                ui.set_width(360.0);
+                ui.set_width(fit_width(ctx, 360.0));
                 ui.label(
                     RichText::new(format!("{}  New folder", icon::NEW_FOLDER))
                         .size(16.0)
