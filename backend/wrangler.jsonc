@@ -8,12 +8,15 @@
 		"logs": { "enabled": true, "head_sampling_rate": 1 },
 		"traces": { "enabled": true, "head_sampling_rate": 0.01 }
 	},
-	// The share viewer uses the app's bundled fonts, served as static files (e.g. /JetBrainsMonoNerdFont-Regular.ttf).
+	// The share viewer uses the app's bundled fonts, served as static files (e.g. /JetBrainsMonoNerdFont-Regular.ttf); so are install.sh and install.ps1.
 	"assets": { "directory": "../assets" },
 	// Invitation codes and users (hashes only). Wrangler creates the database on first deploy.
 	"d1_databases": [{ "binding": "DB", "database_name": "notefy", "migrations_dir": "migrations" }],
 	// Guessing invitation codes: 10 tries a minute per address.
 	"ratelimits": [{ "name": "INVITE_LIMIT", "namespace_id": "4701", "simple": { "limit": 10, "period": 60 } }],
+	// The public address; workers.dev stays on for apps that were given it.
+	"routes": [{ "pattern": "notefy.shishirkhatri.com.np", "custom_domain": true }],
+	"workers_dev": true,
 	// Share-link records. Wrangler creates the namespace on first deploy.
 	"kv_namespaces": [{ "binding": "SHARES" }]
 	// The B2 settings are secrets: put them in dev.env, then `npm run keys` (see .dev.vars.example).
