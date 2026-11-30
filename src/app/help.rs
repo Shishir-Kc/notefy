@@ -191,17 +191,15 @@ impl Notefy {
                                 .max_height(h)
                                 .min_scrolled_height(h)
                                 .show(ui, |ui| {
-                                    for i in 0..=SECTIONS.len() {
-                                        if i == 1 {
-                                            ui.add_space(8.0);
-                                            ui.label(
-                                                RichText::new("Math Expression")
-                                                    .strong()
-                                                    .color(p.link),
-                                            );
+                                    ui.selectable_value(&mut shown, 0, page_title(0));
+                                    egui::CollapsingHeader::new(
+                                        RichText::new("Math Expression").strong().color(p.link),
+                                    )
+                                    .show(ui, |ui| {
+                                        for i in 1..=SECTIONS.len() {
+                                            ui.selectable_value(&mut shown, i, page_title(i));
                                         }
-                                        ui.selectable_value(&mut shown, i, page_title(i));
-                                    }
+                                    });
                                 });
                         });
                         ui.add_space(8.0);
