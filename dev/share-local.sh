@@ -25,7 +25,8 @@ CODE=$(cd backend && node invite.mjs --local)
 # stop the mock and wrangler (and their children) however the script ends
 trap 'trap - EXIT; kill 0' EXIT INT TERM
 node dev/mock-b2.mjs dev/.local-b2 9000 2>&1 | sed 's/^/[b2] /' &
-(cd backend && npx wrangler dev --port 8787 --var B2_ENDPOINT:http://127.0.0.1:9000) 2>&1 | sed 's/^/[worker] /' &
+# --host: else it answers as the real domain, and Notefy refuses those addresses
+(cd backend && npx wrangler dev --port 8787 --host localhost:8787 --upstream-protocol http --var B2_ENDPOINT:http://127.0.0.1:9000) 2>&1 | sed 's/^/[worker] /' &
 until curl -s -o /dev/null "$WORKER/"; do sleep 0.5; done
 
 echo "Worker ready on $WORKER — opening Notefy on $VAULT"
