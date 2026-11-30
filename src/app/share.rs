@@ -25,6 +25,8 @@ pub(crate) struct ShareDialog {
     whole_vault: bool,
     /// Require an access code on top of the link.
     code: bool,
+    /// People who download it may send edits for review.
+    edit: bool,
     /// Index into `EXPIRY_UNITS` (0 = never expires) and how many of that unit.
     expiry_unit: usize,
     expiry_amount: u32,
@@ -231,8 +233,10 @@ impl Notefy {
                     ui.radio_value(&mut d.code, false, format!("{}  Anyone with the link", icon::GLOBE));
                     ui.radio_value(&mut d.code, true, format!("{}  Only people with an access code", icon::LOCK));
                     ui.add_space(8.0);
+                    section(ui, "PERMISSION");
+                    ui.checkbox(&mut d.edit, "Allow editing");
                     ui.label(
-                        RichText::new("Visitors can only read. People with an invitation code can download it and send you edits to review (Downloads in the sidebar).")
+                        RichText::new("People with an invitation code can download it. On: they can send you their edits to review. Off: they can't send anything.")
                             .size(12.0)
                             .color(p.muted),
                     );
@@ -271,9 +275,10 @@ impl Notefy {
                                 format!("{}  {note_name}", icon::FILE)
                             };
                             let who = if d.code { "access code" } else { "anyone with the link" };
+                            let perm = if d.edit { "edits by review" } else { "read only" };
                             let secs = expiry_secs(d.expiry_unit, d.expiry_amount);
                             let ends = if secs == 0 { "no expiry".into() } else { format!("expires in {}", human(secs)) };
-                            ui.add(egui::Label::new(RichText::new(format!("{what}  ·  {who}  ·  {ends}")).size(12.5).color(p.muted)).truncate());
+                            ui.add(egui::Label::new(RichText::new(format!("{what}  ·  {who}  ·  {perm}  ·  {ends}")).size(12.5).color(p.muted)).truncate());
                         });
                     });
 
@@ -322,6 +327,7 @@ impl Notefy {
             let job = Job::Share {
                 vault,
                 path,
+                edit: d.edit,
                 code: d.code,
                 expires_in: expiry_secs(d.expiry_unit, d.expiry_amount),
             };
@@ -373,10 +379,11 @@ fn share_row(ui: &mut egui::Ui, p: &Palette, s: &ShareInfo, stop: &mut Option<St
             });
         });
     });
-    let access = if s.code.is_empty() {
-        "Anyone with the link can read"
-    } else {
-        "Code required"
+    let access = match (s.edit, s.code.is_empty()) {
+        (true, true) => "Anyone with the link · edits by review",
+        (false, true) => "Anyone with the link can read",
+        (true, false) => "Code required · edits by review",
+        (false, false) => "Code required · read only",
     };
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

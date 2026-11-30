@@ -18,18 +18,21 @@ pub(crate) struct DownloadsDialog {
     /// Sent along with a review: who we are (remembered) and what changed.
     name: String,
     message: String,
-    /// The open note is a downloaded one.
-    downloaded: bool,
+    /// The open note is a downloaded one; whether its owner allows edits.
+    downloaded: Option<bool>,
     /// A download or review is on its way.
     pub(crate) busy: bool,
 }
 
 impl Notefy {
     pub(crate) fn open_downloads(&mut self) {
-        let downloaded = |p: &PathBuf| cloud::download_of(&self.vault, p).is_some();
+        let edit = |p: &PathBuf| {
+            let (_, mark) = cloud::download_of(&self.vault, p)?;
+            Some(mark["edit"] == true)
+        };
         self.downloads = Some(DownloadsDialog {
             name: fs::read_to_string(config_file("review_name")).unwrap_or_default(),
-            downloaded: self.current.as_ref().is_some_and(downloaded),
+            downloaded: self.current.as_ref().and_then(edit),
             ..Default::default()
         });
         self.list_reviews();
@@ -138,9 +141,13 @@ impl Notefy {
                             let on = !d.busy && !d.link.trim().is_empty();
                             get = ui.add_enabled(on, egui::Button::new(label)).clicked();
                         });
-                        muted(ui, "Edit them as you like: they stay on this computer. To change the original, send your edit for review.");
+                        muted(ui, "Edit them as you like: they stay on this computer. If the owner allows edits, send yours for review to change the original.");
                         ui.add_space(10.0);
-                        if d.downloaded {
+                        if d.downloaded == Some(false) {
+                            muted(ui, "The owner of the open note doesn't allow edits: you can't send it for review.");
+                            ui.add_space(10.0);
+                        }
+                        if d.downloaded == Some(true) {
                             muted(ui, "SEND THE OPEN NOTE FOR REVIEW");
                             let name = egui::TextEdit::singleline(&mut d.name).char_limit(50);
                             ui.add(name.hint_text("Your name").desired_width(f32::INFINITY));

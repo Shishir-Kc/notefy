@@ -142,6 +142,7 @@ pub(crate) struct ShareInfo {
     pub(crate) id: String,
     /// Shared file relative to the vault (`/`-separated), or "" for the whole vault.
     pub(crate) path: String,
+    pub(crate) edit: bool,
     /// Unix seconds when the link stops working (0 = never).
     pub(crate) expires: u64,
     /// Access code ("" = anyone with the link).
@@ -169,6 +170,7 @@ pub(crate) enum Job {
     Share {
         vault: PathBuf,
         path: Option<PathBuf>,
+        edit: bool,
         code: bool,
         /// Seconds until the link expires (0 = never).
         expires_in: u64,
@@ -300,6 +302,7 @@ impl Api {
             Job::Share {
                 vault,
                 path,
+                edit,
                 code,
                 expires_in,
             } => {
@@ -322,7 +325,7 @@ impl Api {
                     None => String::new(),
                 };
                 let body = serde_json::json!({
-                    "vault": vault_name(&vault), "path": rel, "code": code, "expires_in": expires_in,
+                    "vault": vault_name(&vault), "path": rel, "edit": edit, "code": code, "expires_in": expires_in,
                 });
                 let mut r = self.call_body(
                     self.agent
@@ -482,7 +485,8 @@ impl Api {
                 fs::create_dir_all(to.parent().unwrap_or(&tmp)).map_err(io)?;
                 fs::write(to, bytes).map_err(io)?;
             }
-            let mark = serde_json::json!({ "id": id, "code": code, "mtimes": times });
+            let mark =
+                serde_json::json!({ "id": id, "code": code, "mtimes": times, "edit": v["edit"] });
             fs::write(tmp.join(DOWNLOAD_MARK), mark.to_string()).map_err(io)?;
             let one = v["path"].as_str().unwrap_or("").rsplit('/').next();
             let name = one.filter(|n| !n.is_empty()).or(v["vault"].as_str());
@@ -569,6 +573,7 @@ impl Api {
         Some(ShareInfo {
             url: format!("{}/{id}/", self.access.links),
             path: v["path"].as_str()?.into(),
+            edit: v["edit"].as_bool()?,
             code: v["code"].as_str()?.into(),
             expires: v["expires"].as_u64().unwrap_or(0),
             id,
@@ -619,6 +624,7 @@ fn shared(r: &Resp, what: &str) -> Result<(), String> {
         200..=299 => return Ok(()),
         401 => REFUSED.into(),
         403 => "The access code is missing or wrong".into(),
+        405 => "The owner doesn't allow edits of this note".into(),
         404 => "This is not shared (any more)".into(),
         410 => "This share link has expired".into(),
         413 => "The note is too long to send".into(),
