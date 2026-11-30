@@ -1,5 +1,5 @@
-//! Update popup: asks whether to update now or later, then flies to the bottom right corner as a
-//! card with the progress. Tells when it is done: there, or through the desktop when
+//! Update popup: asks whether to update now or later, then flies to the bottom right corner of the
+//! note as a card with the progress. Tells when it is done: there, or through the desktop when
 //! Notefy isn't in use.
 
 use super::widgets::{fit_width, icon_button};
@@ -31,8 +31,8 @@ const ANSWER: Duration = Duration::from_secs(2);
 /// How long the popup flies to its corner, and how wide the card it becomes is.
 const FLY_SECS: f32 = 0.5;
 const CARD_W: f32 = 365.0;
-/// Space between the card and the window's edges (below it is the word count).
-const CARD_GAP: egui::Vec2 = egui::vec2(16.0, 44.0);
+/// Space between the card and the edges of the note's page.
+const CARD_GAP: egui::Vec2 = egui::vec2(10.0, 10.0);
 
 /// The popup's state.
 pub(crate) struct UpdateDialog {
@@ -74,6 +74,17 @@ impl Notefy {
             }
         });
         self.newer = Some(rx);
+    }
+
+    /// How far up the status corner moves to sit above the card.
+    pub(crate) fn status_lift(&self, ctx: &egui::Context) -> f32 {
+        let card = self
+            .update
+            .as_ref()
+            .filter(|d| !matches!(d.stage, Stage::Ask))
+            .and_then(|_| ctx.memory(|m| m.area_rect(card_id())));
+        let lift = card.map_or(0.0, |c| c.height() + CARD_GAP.y);
+        ctx.animate_value_with_time(egui::Id::unique("notefy-status-lift"), lift, FLY_SECS)
     }
 
     pub(crate) fn update_dialog(&mut self, ctx: &egui::Context) {
@@ -138,8 +149,9 @@ impl Notefy {
             }
             let screen = ctx.content_rect();
             let from = d.from.right_bottom();
-            let at = from + (screen.right_bottom() - CARD_GAP - from) * t;
-            let wide = fit_width(ctx, CARD_W);
+            let at = from + (self.page.right_bottom() - CARD_GAP - from) * t;
+            // margins and gaps off; the sidebar or PDFs may leave little room
+            let wide = CARD_W.min(self.page.width() - 50.0).max(1.0);
             let width = egui::lerp(fit_width(ctx, 420.0)..=wide, t);
             egui::Area::new(card_id())
                 .order(egui::Order::Middle) // dialogs go over it
@@ -353,6 +365,8 @@ mod tests {
             let mut out = ctx.run_ui(input, |ui| app.update_dialog(ui.ctx()));
             out.textures_delta.clear(); // egui panics on unhandled ones
         };
+        // the PDFs are to the right of it
+        app.page = screen.with_max_x(900.0);
         let card = || ctx.memory(|m| m.area_rect(card_id()));
         let (tx, rx) = channel();
         app.newer = Some(rx);
@@ -380,11 +394,25 @@ mod tests {
             way.extend(card().map(|r| r.right_bottom()));
             std::thread::sleep(Duration::from_millis(20));
         }
-        let end = screen.right_bottom() - CARD_GAP;
+        let end = app.page.right_bottom() - CARD_GAP;
         assert!(way[1].distance(asked.right_bottom()) < 60.0, "{way:?}");
         assert!(way.last().unwrap().distance(end) < 2.0, "{way:?}");
-        assert!(way.is_sorted_by(|a, b| a.x <= b.x + 1.0), "{way:?}");
+        assert!(way.is_sorted_by(|a, b| a.y <= b.y + 1.0), "{way:?}");
         assert!(card().unwrap().width() < asked.width() - 40.0);
+
+        // the word count ends up above the card
+        let mut lift = 0.0;
+        for _ in 0..60 {
+            let mut out = ctx.run_ui(Default::default(), |ui| lift = app.status_lift(ui.ctx()));
+            out.textures_delta.clear();
+        }
+        assert!(lift >= card().unwrap().height() + 10.0);
+        // it stays on the note's page, also on a narrow one
+        app.page = screen.with_max_x(300.0);
+        for _ in 0..5 {
+            frame(&mut app, true);
+        }
+        assert!(app.page.contains_rect(card().unwrap()), "{:?}", card());
 
         // whether the window is in use decides how the end is told
         for focused in [true, false] {

@@ -142,6 +142,8 @@ pub(crate) struct Notefy {
     changes: Option<Receiver<()>>,
     /// The tag of a newer release arrives here.
     newer: Option<Receiver<String>>,
+    /// Where the note is drawn, between the sidebar and the PDFs.
+    page: egui::Rect,
     /// Update popup (`Some` = open).
     update: Option<updates::UpdateDialog>,
     /// Share dialog (`Some` = open).
@@ -279,6 +281,7 @@ impl Notefy {
             watched: Arc::default(),
             changes: None,
             newer: None,
+            page: egui::Rect::NOTHING,
             update: None,
             share: None,
         };
@@ -923,6 +926,7 @@ impl Notefy {
         if parts.is_empty() {
             return;
         }
+        let lift = self.status_lift(ui.ctx());
         let painter = ui.painter();
         let max_w = ui.max_rect().width() - 40.0;
         let galley = widgets::truncated(ui, &parts.join("   ·   "), 12.0, p.muted, max_w);
@@ -930,7 +934,8 @@ impl Notefy {
             ui.max_rect().right_bottom() - galley.size() - egui::vec2(20.0, 10.0),
             galley.size(),
         )
-        .expand2(egui::vec2(10.0, 5.0));
+        .expand2(egui::vec2(10.0, 5.0))
+        .translate(egui::vec2(0.0, -lift));
         painter.rect(
             rect,
             egui::CornerRadius {
@@ -1005,6 +1010,7 @@ impl eframe::App for Notefy {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(p.bg))
             .show(ui, |ui| {
+                self.page = ui.max_rect();
                 egui::Panel::top("tab-strip")
                     .exact_size(40.0)
                     .show_separator_line(false)
