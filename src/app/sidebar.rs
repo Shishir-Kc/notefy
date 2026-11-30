@@ -87,11 +87,13 @@ impl Notefy {
                 "{}\nClick to open another folder (Ctrl+O)",
                 self.vault.display()
             );
-            // refresh first, so a long vault name gives way to it
+            // refresh and version first, so a long vault name gives way to them
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if icon_button(ui, icon::REFRESH, "Rescan folder", false).clicked() {
                     self.refresh();
                 }
+                let version = concat!("v", env!("CARGO_PKG_VERSION"));
+                ui.label(RichText::new(version).size(11.0).color(p.muted));
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     if ui
                         .add(egui::Button::new(label).frame(false).truncate())
