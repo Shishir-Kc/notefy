@@ -1,6 +1,7 @@
 //! Top of the editor pane: the browser-style tab strip and the navigation bar
 //! (back/forward, breadcrumb, bookmark toggle, "more" menu with Insert/Delete).
 
+use super::sidebar::DragItem;
 use super::widgets::{ICON_BTN, TabClick, icon_button, icon_button_at, tabs, truncated};
 use super::*;
 use crate::{icon, theme::*};
@@ -41,13 +42,32 @@ impl Notefy {
             egui::pos2(x + 8.0 + ICON_BTN / 2.0, cy + 3.0),
             egui::Vec2::splat(ICON_BTN),
         );
-        let new_tab = icon_button_at(ui, plus, icon::ADD, "New tab (Ctrl+T)", false).clicked();
+        let plus_button = icon_button_at(ui, plus, icon::ADD, "New tab (Ctrl+T)", false);
+        let new_tab = plus_button.clicked();
+        // a note from the file tree can be dropped on it
+        if let Some(item) = plus_button.dnd_hover_payload::<DragItem>()
+            && !item.0.is_dir()
+        {
+            ui.painter().rect_stroke(
+                plus,
+                4.0,
+                Stroke::new(1.0, p.link),
+                egui::StrokeKind::Inside,
+            );
+        }
+        let dropped = plus_button
+            .dnd_release_payload::<DragItem>()
+            .filter(|item| !item.0.is_dir());
 
         match click {
             Some(TabClick::Close(i)) => self.close_tab(i),
             Some(TabClick::Switch(i)) => self.switch_tab(i),
             None if new_tab => self.new_tab(),
-            None => {}
+            None => {
+                if let Some(item) = dropped {
+                    self.open_new_tab(item.0.clone());
+                }
+            }
         }
     }
 
@@ -278,5 +298,58 @@ mod tests {
         );
         // a 1-row pick still gets one body row so it renders as a table
         assert_eq!(table_markdown(1, 1).lines().count(), 3);
+    }
+
+    #[test]
+    fn note_dropped_on_plus_opens_a_tab() {
+        use egui::{Event as E, Modifiers, PointerButton, pos2, vec2};
+        let root = std::env::temp_dir().join(format!("notefy-drop-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("dir")).unwrap();
+        for n in ["a.md", "b.md"] {
+            fs::write(root.join(n), "").unwrap();
+        }
+        let mut app = Notefy::with_vault(root.clone());
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let run = |app: &mut Notefy, events: Vec<E>| {
+            let size = vec2(900.0, 40.0);
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::Panel::top("strip")
+                    .exact_size(40.0)
+                    .frame(egui::Frame::NONE)
+                    .show(ui, |ui| app.tab_strip(ui));
+            });
+            out.textures_delta.clear(); // egui panics on unhandled ones
+        };
+        let drop_on_plus = |app: &mut Notefy, path: PathBuf| {
+            let pos = pos2(8.0 + 220.0 * app.tabs.len() as f32 + 22.0, 23.0);
+            let button = |pos, pressed| E::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            run(app, vec![]);
+            let start = pos2(800.0, 20.0);
+            run(app, vec![E::PointerMoved(start), button(start, true)]);
+            egui::DragAndDrop::set_payload(&ctx, DragItem(path));
+            run(app, vec![E::PointerMoved(pos)]);
+            run(app, vec![button(pos, false)]);
+            run(app, vec![]);
+        };
+        drop_on_plus(&mut app, root.join("b.md"));
+        assert_eq!((app.tabs.len(), app.active), (2, 1));
+        assert_eq!(app.current, Some(root.join("b.md")));
+        drop_on_plus(&mut app, root.join("dir")); // no note
+        assert_eq!(app.tabs.len(), 2);
+        drop_on_plus(&mut app, root.join("a.md")); // open already: its tab
+        assert_eq!((app.tabs.len(), app.active), (2, 0));
+        fs::remove_dir_all(&root).unwrap();
     }
 }

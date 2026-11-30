@@ -305,7 +305,7 @@ impl Notefy {
 }
 
 /// Drag-and-drop payload: the file or folder being dragged.
-struct DragItem(PathBuf);
+pub(super) struct DragItem(pub(super) PathBuf);
 
 struct TreeCtx<'a> {
     current: Option<&'a PathBuf>,

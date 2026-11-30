@@ -31,7 +31,7 @@ cargo run --release -- ~/notes # or point it at any folder
 ## Features
 - **Obsidian-style layout**: sidebar (files / search / bookmarks), browser-style tabs, back/forward + breadcrumb bar, editable inline title, word count in the corner
 - **Vault**: open any folder (vault name at the bottom-left) — scanned recursively into a collapsible tree; remembered in `~/.config/notefy/vault`
-- **File tree**: new note / new folder (next to the open note), A→Z / Z→A sort, graph view of `[[linked]]` notes, collapse/expand all, drag & drop to move, hover trash to delete; Ctrl+click or middle-click a note to open it in a new tab
+- **File tree**: new note / new folder (next to the open note), A→Z / Z→A sort, graph view of `[[linked]]` notes, collapse/expand all, drag & drop to move, hover trash to delete; Ctrl+click, middle-click or drag a note onto `+` to open it in a new tab
 - **Tabs**: each tab has its own back/forward history; `+` opens an empty tab; middle-click or × closes
 - **Live preview editor**: Markdown is styled in place as you type; line markers (`#`, `>`) only show on the line you are editing, inline ones (`**`, links, math) only where the cursor is
 - **Math**: LaTeX between `$…$` (in text) or `$$…$$` (own lines), typeset in place; click a formula to edit it. ⋯ → Insert math expression searches 1,000+ expressions (or takes your own LaTeX); Help (? in the sidebar) documents them
