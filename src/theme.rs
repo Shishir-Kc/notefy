@@ -109,7 +109,6 @@ pub(crate) mod icon {
     pub const FILE: &str = "\u{ea7b}";
     pub const FOLDER: &str = "\u{ea83}";
     pub const VAULT: &str = "\u{eb46}";
-    pub const REFRESH: &str = "\u{eb37}";
     pub const TRASH: &str = "\u{ea81}";
     pub const CLOCK: &str = "\u{ea82}";
     pub const IMAGE: &str = "\u{eaea}";

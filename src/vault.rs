@@ -5,6 +5,12 @@ use std::{
     fs,
     ops::Range,
     path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        mpsc::{Receiver, channel},
+    },
+    thread,
+    time::{Duration, Instant},
 };
 
 pub(crate) struct Note {
@@ -190,6 +196,60 @@ fn percent_decode(s: &str) -> String {
         }
     }
     String::from_utf8(out).unwrap_or_else(|_| s.to_string())
+}
+
+/// Folders, notes and PDFs under `dir`: what the file tree and the Source popup show, sorted.
+fn listing(dir: &Path) -> Vec<PathBuf> {
+    let mut out = vec![];
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || SKIP_DIRS.contains(&name.as_str()) {
+            continue;
+        }
+        let path = e.path();
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            out.extend(listing(&path));
+            out.push(path);
+        } else if is_pdf(&path)
+            || path
+                .extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("md"))
+        {
+            out.push(path);
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Watch the folder in `vault` (which can be changed): the receiver gets a message, followed by
+/// a `wake` call, when files (looked at `every` so often) were added, removed or renamed. Also once at the start.
+// shortcut: reads the folder again and again; use the system's file events if vaults get too big for that
+pub(crate) fn watch(
+    vault: Arc<Mutex<PathBuf>>,
+    every: Duration,
+    wake: impl Fn() + Send + 'static,
+) -> Receiver<()> {
+    let (tx, rx) = channel();
+    thread::spawn(move || {
+        let mut last = None;
+        loop {
+            let dir = vault.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let start = Instant::now();
+            let now = Some(listing(&dir));
+            let took = start.elapsed();
+            if now != last {
+                last = now;
+                if tx.send(()).is_err() {
+                    return;
+                }
+                wake();
+            }
+            // a huge or slow folder: stay under 5% of the time
+            thread::sleep(every.max(took * 20));
+        }
+    });
+    rx
 }
 
 /// Every file in the vault (notes and attachments), skipping hidden and `SKIP_DIRS` folders.
@@ -398,6 +458,36 @@ pub(crate) fn is_subsequence(needle: &str, hay: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watch_reports_changes() {
+        let v = std::env::temp_dir().join(format!("notefy-watch-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&v);
+        fs::create_dir_all(v.join("sub")).unwrap();
+        fs::create_dir_all(v.join(".notefy")).unwrap();
+        let before = listing(&v);
+        // text, hidden files and other kinds change nothing that is shown
+        for f in ["sub/pic.png", ".notefy/x.md", ".a.md.swp"] {
+            fs::write(v.join(f), "").unwrap();
+        }
+        assert_eq!(listing(&v), before);
+
+        let vault = Arc::new(Mutex::new(v.clone()));
+        let rx = watch(vault.clone(), Duration::from_millis(20), || {});
+        let wait = || rx.recv_timeout(Duration::from_secs(10));
+        wait().unwrap(); // the start
+        for f in ["new.md", "sub/new.PDF"] {
+            fs::write(v.join(f), "").unwrap();
+            wait().unwrap();
+        }
+        fs::write(v.join("new.md"), "other text").unwrap();
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+        fs::remove_file(v.join("new.md")).unwrap();
+        wait().unwrap();
+        *vault.lock().unwrap() = v.join("sub"); // another vault
+        wait().unwrap();
+        fs::remove_dir_all(&v).unwrap();
+    }
 
     #[test]
     fn pdf_links() {

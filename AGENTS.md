@@ -35,7 +35,7 @@ cargo clippy           # keep it warning-free
 | `src/live.rs` | Markdown → styled `LayoutJob` (no egui widgets), link detection (`link_at`, `link_query`). Pure functions, well tested. |
 | `src/math.rs` | LaTeX formulas (`$…$`, `$$…$$`) → cached textures via RaTeX. `live.rs` hides the source and leaves a gap, `editor.rs` (`draw_formulas`) paints over it. |
 | `src/math_ref.rs` | The math expression list (`assets/math.txt`) and its search. A test typesets every entry. |
-| `src/vault.rs` | Disk side: `scan_dir` (tree + note list), `move_path`, `search_notes`. No UI. |
+| `src/vault.rs` | Disk side: `scan_dir` (tree + note list), `watch` (files changed from outside), `move_path`, `search_notes`. No UI. |
 | `src/cloud.rs` | Worker thread talking to `backend/`: uploads on save/rename/move/delete, pulls web edits on open, share-link API. Off until `redeem` swaps an invitation code for `~/.config/notefy/cloud` (token + API addresses, 0600). No UI. |
 | `src/pdf.rs` | Opens a PDF, draws its pages and reads their text (hayro) on a worker thread. No UI. |
 | `src/update.rs` | Auto-update at launch (installed copies only): runs the bundled install script for a newer release. The tag must match the version in `Cargo.toml`. No UI. |

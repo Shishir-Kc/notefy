@@ -27,6 +27,13 @@ impl Notefy {
         });
     }
 
+    /// List the PDFs again if the popup is open.
+    pub(crate) fn refresh_source(&mut self) {
+        if let Some(d) = &mut self.source {
+            d.files = find_pdfs(&self.vault, "");
+        }
+    }
+
     pub(crate) fn source_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut d) = self.source.take() else {
             return;

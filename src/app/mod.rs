@@ -28,7 +28,10 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
-    sync::mpsc::{Receiver, TryRecvError, channel},
+    sync::{
+        Arc, Mutex,
+        mpsc::{Receiver, TryRecvError, channel},
+    },
     time::{Duration, Instant},
 };
 
@@ -36,6 +39,8 @@ use std::{
 const NARROW: f32 = 620.0;
 /// How long a status message stays in the bottom-right corner.
 const STATUS_SECS: u64 = 4;
+/// How often to look for files added, removed or renamed outside of Notefy.
+const RESCAN: Duration = Duration::from_secs(2);
 /// Wait this long after launch before loading the embedding model, so the window shows first.
 const INDEX_DELAY: Duration = Duration::from_secs(2);
 
@@ -126,6 +131,10 @@ pub(crate) struct Notefy {
     pdf_hidden: bool,
     /// The mouse is at the PDFs and the user isn't typing: Alt+number switches their tabs.
     pdf_focus: bool,
+    /// The folder being watched for added, removed or renamed files, and where those are
+    /// reported (`None` in tests).
+    watched: Arc<Mutex<PathBuf>>,
+    changes: Option<Receiver<()>>,
     /// The auto-update's outcome arrives here (`None` = done).
     updating: Option<Receiver<Result<Option<String>, String>>>,
     /// Share dialog (`Some` = open).
@@ -187,6 +196,11 @@ impl Notefy {
             ctx.request_repaint();
         });
         app.updating = Some(rx);
+        let ctx = cc.egui_ctx.clone();
+        *app.watched.lock().unwrap_or_else(|e| e.into_inner()) = app.vault.clone();
+        app.changes = Some(watch(app.watched.clone(), RESCAN, move || {
+            ctx.request_repaint()
+        }));
         if let Some(cur) = app.current.clone() {
             app.cloud(Job::Pull {
                 vault: app.vault.clone(),
@@ -260,6 +274,8 @@ impl Notefy {
             pdf_leaving: None,
             pdf_hidden: false,
             pdf_focus: false,
+            watched: Arc::default(),
+            changes: None,
             updating: None,
             share: None,
         };
@@ -334,6 +350,15 @@ impl Notefy {
         }
     }
 
+    /// Show files that were added, removed or renamed outside of Notefy.
+    fn files_changed(&mut self) {
+        let changed = self.changes.as_ref().map_or(0, |rx| rx.try_iter().count());
+        if changed > 0 {
+            self.refresh();
+            self.refresh_source();
+        }
+    }
+
     /// Report the auto-update's outcome once it arrives.
     fn updated(&mut self) {
         match self.updating.as_ref().map(|rx| rx.try_recv()) {
@@ -360,6 +385,7 @@ impl Notefy {
         self.commit_title();
         self.save();
         self.vault = dir;
+        *self.watched.lock().unwrap_or_else(|e| e.into_inner()) = self.vault.clone();
         save_vault_config(&self.vault);
         self.expanded.clear();
         self.tabs = vec![Tab::default()];
@@ -927,6 +953,7 @@ impl eframe::App for Notefy {
         self.cloud_events(&ctx);
         self.picked(&ctx);
         self.updated();
+        self.files_changed();
 
         // load the model only once the window is up (a search before that starts it anyway)
         if let Some(at) = self.index_at {
