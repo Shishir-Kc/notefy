@@ -75,6 +75,16 @@ impl Notefy {
         }
         self.pdf_at = i;
         self.pdfs[i].fresh = true;
+        self.pdf_hidden = false;
+    }
+
+    /// Show / hide the pane; with nothing to show, the Source popup.
+    pub(crate) fn toggle_pdfs(&mut self) {
+        if !self.pdfs.is_empty() {
+            self.pdf_hidden = !self.pdf_hidden;
+        } else if self.source.take().is_none() {
+            self.open_source();
+        }
     }
 
     fn close_pdf(&mut self, i: usize) {
@@ -108,7 +118,7 @@ impl Notefy {
     pub(crate) fn pdf_pane(&mut self, ui: &mut egui::Ui) {
         let room = ui.available_width();
         // too narrow for both (sidebar open in a small window): back when there is room
-        if room < 360.0 || self.pdfs.is_empty() {
+        if room < 360.0 || self.pdfs.is_empty() || self.pdf_hidden {
             return;
         }
         let p = self.pal();
@@ -508,6 +518,17 @@ mod tests {
         assert_eq!((shown(&app), app.pdf_at), (None, 0));
         app.open_pdf(&ctx, pdf("e.pdf"));
         assert_eq!(shown(&app), Some(pdf("e.pdf")));
+
+        // Ctrl+P hides the pane, opening a PDF shows it again
+        app.toggle_pdfs();
+        assert!(app.pdf_hidden && app.pdfs.len() == 1);
+        app.open_pdf(&ctx, pdf("e.pdf"));
+        assert!(!app.pdf_hidden);
+        app.close_pdf(0);
+        app.toggle_pdfs();
+        assert!(app.source.is_some());
+        app.toggle_pdfs();
+        assert!(app.source.is_none());
         fs::remove_dir_all(&root).unwrap();
     }
 }

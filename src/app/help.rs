@@ -22,6 +22,7 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Ctrl+S", "Save (autosave is on, too)"),
             ("Ctrl+E", "Reading mode on / off"),
             ("Ctrl+\\", "Show / hide the sidebar"),
+            ("Ctrl+P", "Show / hide the PDFs"),
         ],
     ),
     (

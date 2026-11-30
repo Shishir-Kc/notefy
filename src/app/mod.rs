@@ -120,6 +120,8 @@ pub(crate) struct Notefy {
     /// PDFs in the tabs to the right of the note (empty = pane closed) and the one shown.
     pdfs: Vec<pdf_pane::PdfPane>,
     pdf_at: usize,
+    /// The PDF pane is hidden, its tabs stay open.
+    pdf_hidden: bool,
     /// The auto-update's outcome arrives here (`None` = done).
     updating: Option<Receiver<Result<Option<String>, String>>>,
     /// Share dialog (`Some` = open).
@@ -251,6 +253,7 @@ impl Notefy {
             source: None,
             pdfs: vec![],
             pdf_at: 0,
+            pdf_hidden: false,
             updating: None,
             share: None,
         };
@@ -773,6 +776,7 @@ impl Notefy {
                 i.consume_key(M::COMMAND, Key::F),
                 i.consume_key(M::ALT, Key::Space),
                 i.consume_key(M::COMMAND, Key::O),
+                i.consume_key(M::COMMAND, Key::P),
             ]
         });
         let [
@@ -790,7 +794,11 @@ impl Notefy {
             find,
             find_alt,
             open_folder,
+            pdfs,
         ] = k;
+        if pdfs {
+            self.toggle_pdfs();
+        }
         if open_folder {
             self.pick_vault(ctx);
         }

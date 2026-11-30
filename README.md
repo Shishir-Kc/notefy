@@ -55,6 +55,7 @@ All of them are listed in Help (? in the sidebar).
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
 | Alt+← / Alt+→ | Back / forward |
 | Ctrl+\\ | Show / hide sidebar |
+| Ctrl+P | Show / hide PDFs (Source popup if none is open) |
 | Ctrl+E | Toggle reading mode |
 
 ## Font
