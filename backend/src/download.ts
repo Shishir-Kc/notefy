@@ -25,12 +25,16 @@ export async function downloads(request: Request, env: Env, user: string, url: U
 	if (rel && !exposed(share, rel)) return new Response("not found", { status: 404 });
 
 	const root = `${share.user}/${share.vault}/`;
-	if (what === "review") return rel ? review(request, env, user, share, rel) : new Response("bad path", { status: 400 });
+	if (what === "review") {
+		if (!rel) return new Response("bad path", { status: 400 });
+		if (share.edit !== true) return new Response("the owner doesn't allow edits", { status: 405 });
+		return review(request, env, user, share, rel);
+	}
 	if (request.method !== "GET") return new Response("method not allowed", { status: 405 });
 	const b2 = bucket(env);
 	if (!rel) {
 		const files = share.path ? [share.path] : (await b2.list(root)).map((k) => k.slice(root.length)).filter((f) => exposed(share, f));
-		return Response.json({ vault: share.vault, path: share.path, files });
+		return Response.json({ vault: share.vault, path: share.path, edit: share.edit === true, files });
 	}
 	const r = await b2.get(root + rel);
 	if (r.status === 404) return new Response("not found", { status: 404 });

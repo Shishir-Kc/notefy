@@ -1,11 +1,12 @@
 //! Share links: records in KV (`SHARES`), the app's API to manage them, and the public viewer
-//! (read-only; edits come in as reviews, see download.ts). Pages are rendered here and run no scripts.
+//! (always read-only; with `edit`, edits come in as reviews, see download.ts). Pages are rendered here and run no scripts.
 import { Marked } from "marked";
 import { bucket, cleanPath, encodePath, sameSecret } from "./b2.ts";
 
 /** One share link of `user`'s vault. `path` "" = the whole vault; `code` "" = anyone with the link can open it;
+ *  `edit` = people who download it may send reviews;
  *  `expires` = unix seconds when the link stops working, 0 = never. */
-export type Share = { user: string; vault: string; path: string; code: string; expires: number };
+export type Share = { user: string; vault: string; path: string; edit: boolean; code: string; expires: number };
 
 /** True once a link's expiry time has passed (KV deletes it too, but only eventually). */
 export const expired = (s: Share) => !!s.expires && s.expires * 1000 <= Date.now();
@@ -40,6 +41,7 @@ export async function shares(request: Request, env: Env, user: string, url: URL)
 			user,
 			vault,
 			path,
+			edit: b.edit === true,
 			code: b.code === true ? random(8, CODE_CHARS) : "",
 			expires: ttl ? Math.floor(Date.now() / 1000) + ttl : 0,
 		};
@@ -47,7 +49,7 @@ export async function shares(request: Request, env: Env, user: string, url: URL)
 		if (new TextEncoder().encode(JSON.stringify(share)).length > 1000) return new Response("path too long", { status: 400 });
 		const id = random(22, ID_CHARS);
 		await env.SHARES.put(kvKey(id), "", ttl ? { metadata: share, expirationTtl: ttl } : { metadata: share });
-		return Response.json({ id, ...share, edit: false }, { status: 201 }) /* `edit`: apps up to 0.4 need it */;
+		return Response.json({ id, ...share }, { status: 201 });
 	}
 	if (url.pathname === "/shares" && request.method === "GET") {
 		const vault = url.searchParams.get("vault");
@@ -57,7 +59,7 @@ export async function shares(request: Request, env: Env, user: string, url: URL)
 		do {
 			const page = await env.SHARES.list<Share>({ prefix: "share:", cursor });
 			for (const k of page.keys)
-				if (k.metadata?.user === user && !expired(k.metadata) && (!vault || k.metadata.vault === vault)) out.push({ id: k.name.slice("share:".length), ...k.metadata, edit: false });
+				if (k.metadata?.user === user && !expired(k.metadata) && (!vault || k.metadata.vault === vault)) out.push({ id: k.name.slice("share:".length), ...k.metadata, edit: k.metadata.edit === true });
 			cursor = page.list_complete ? undefined : page.cursor;
 		} while (cursor);
 		return Response.json(out);

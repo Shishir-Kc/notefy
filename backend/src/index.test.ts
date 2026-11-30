@@ -72,10 +72,12 @@ test("downloads need an invited user and the link's rules; reviews only reach th
 	}
 	const [owner, friend, other] = tokens;
 	const user = await authorize(new Request("https://x", { headers: { authorization: `Bearer ${owner}` } }), db);
-	const share = { user, vault: "V", path: "", code: "", expires: 0 };
+	const share = { user, vault: "V", path: "", edit: true, code: "", expires: 0 };
 	const links: Record<string, object> = {
 		"share:all": share,
 		"share:one": { ...share, path: "a.md", code: "SECRET22" },
+		"share:read": { ...share, edit: false },
+		"share:bare": { ...share, edit: undefined },
 		"share:old": { ...share, expires: 1 },
 	};
 	const objects: Record<string, string> = { "V/a.md": "a", "V/sub/b.md": "b", "V/.notefy/x.md": "hidden", "V/p.png": "img", "V/s.pdf": "pdf" };
@@ -128,6 +130,12 @@ test("downloads need an invited user and the link's rules; reviews only reach th
 		const body = { text: "mine", message: "hi", base: "7" };
 		assert.equal(await status("", "all/review/a.md", "POST", body), 401);
 		assert.equal(await status(friend, "one/review/a.md", "POST", body), 403);
+		// without "Allow editing": download yes, review no
+		for (const l of ["read", "bare"]) {
+			assert.equal(await status(friend, `${l}/files/a.md`), 200);
+			assert.equal(await status(friend, `${l}/review/a.md`, "POST", body), 405);
+		}
+		assert.deepEqual(await waiting(owner), []);
 		assert.equal(await status(friend, "all/review/new.md", "POST", body), 404);
 		assert.equal(await status(friend, "all/review/a.md", "POST", { ...body, text: "x".repeat(500_000) }), 413);
 		assert.equal(await status(friend, "all/review/a.md", "POST", { text: 1 }), 400);
