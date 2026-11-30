@@ -271,21 +271,7 @@ pub fn layout(
                 background: th.code_bg,
                 ..base.clone()
             };
-            if w.show {
-                w.push(line, f.clone());
-            } else {
-                // hide the backticks, keep the language as a small label
-                let ticks = line.len() - line.trim_start().len() + 3;
-                w.push(
-                    &line[..ticks],
-                    TextFormat {
-                        color: Color32::TRANSPARENT,
-                        font_id: FontId::proportional(0.5),
-                        ..f.clone()
-                    },
-                );
-                w.push(&line[ticks..], f.clone());
-            }
+            w.push(line, f.clone());
             w.push(nl, f);
             continue;
         }
@@ -705,6 +691,21 @@ mod tests {
             let job = layout(src, reveal, Some(5..5), &th(), 500.0);
             assert_eq!(job.text, src);
         }
+    }
+
+    #[test]
+    fn code_block_lines_shown_whole() {
+        // blank, short and multi-byte lines, also while the closing fence isn't typed yet
+        let src = "```rust\n\n}\né\nlet x;\n";
+        let job = layout(src, None, None, &th(), 500.0);
+        assert_eq!(job.text, src);
+        let hidden: Vec<_> = job
+            .sections
+            .iter()
+            .filter(|s| s.format.color == Color32::TRANSPARENT)
+            .map(|s| s.byte_range.start.0..s.byte_range.end.0)
+            .collect();
+        assert!(hidden.len() == 1 && hidden[0] == (0..3)); // only the fence
     }
 
     #[test]
