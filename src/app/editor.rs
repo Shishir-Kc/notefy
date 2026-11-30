@@ -156,6 +156,7 @@ impl Notefy {
         };
         let mut preview = None;
         let mut pdf_link = None;
+        let mut web = None;
         // the cursor beside a link (just typed) isn't in it
         let in_link = |span: &std::ops::Range<usize>| {
             sel_bytes
@@ -264,6 +265,8 @@ impl Notefy {
                         && let (Some(note), Some(c)) = (&self.current, out.cursor_range)
                     {
                         self.cursors.insert(note.clone(), c);
+                        let caret = out.galley.pos_from_cursor(c.primary);
+                        self.caret = out.galley_pos + caret.left_bottom().to_vec2();
                     }
                     // clicking a checkbox ticks it; the cursor stays put so the line stays rendered
                     let on_box = |pos: Option<egui::Pos2>| {
@@ -331,8 +334,8 @@ impl Notefy {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
                     }
-                    // Links: click opens a [[note]], [note](a.md) or PDF, Ctrl+click previews a
-                    // [[note]] (or opens a [url] in the browser). A click on a link the cursor
+                    // Links: click opens a [[note]], [note](a.md), PDF or website, Ctrl+click previews
+                    // a [[note]] (or opens a [url] in the desktop's browser). A click on a link the cursor
                     // was already in (shown expanded for editing) just moves the cursor.
                     let ctrl = ui.input(|i| i.modifiers.command);
                     if r.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
@@ -361,6 +364,7 @@ impl Notefy {
                             live::LinkHit::Url(u) if ctrl => {
                                 ui.ctx().open_url(egui::OpenUrl::new_tab(u))
                             }
+                            live::LinkHit::Url(u) if live::is_web_link(&u) => web = Some(u),
                             live::LinkHit::Url(_) => follow = false,
                         }
                         // back out of the link, else the next click on it would be an edit
@@ -480,6 +484,9 @@ impl Notefy {
         }
         if let Some(t) = pdf_link {
             self.open_pdf_link(&ctx, &t);
+        }
+        if let Some(u) = web {
+            self.open_web(&ctx, &u);
         }
         if let Some((t, wiki)) = self.pending_link.take() {
             self.open_note_link(&t, wiki);

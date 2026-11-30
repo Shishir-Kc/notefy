@@ -867,6 +867,32 @@ pub enum LinkHit {
     Url(String),
 }
 
+/// Does a `[text](target)` link point to a website?
+pub fn is_web_link(target: &str) -> bool {
+    let t = target.to_ascii_lowercase();
+    t.starts_with("https://") || t.starts_with("http://")
+}
+
+/// Can `text` be the text of a `[text](url)` link?
+pub fn can_link(text: &str) -> bool {
+    !text.contains(['\n', '[', ']'])
+}
+
+/// The address typed as `input`, fit for a `[text](url)` link (`None` = nothing typed).
+pub fn web_url(input: &str) -> Option<String> {
+    let url = input.trim();
+    if url.is_empty() {
+        return None;
+    }
+    let scheme = if is_web_link(url) { "" } else { "https://" };
+    // a `)` would end the link early
+    let url = url
+        .replace(' ', "%20")
+        .replace('(', "%28")
+        .replace(')', "%29");
+    Some(format!("{scheme}{url}"))
+}
+
 /// If the cursor (byte `at`) is right after an unclosed `[[query`, return
 /// (byte offset of `[[`, query). Used to show link suggestions.
 pub fn link_query(src: &str, at: usize) -> Option<(usize, &str)> {
@@ -1138,6 +1164,19 @@ mod tests {
             matches!(link_at(s, 28), Some((LinkHit::Url(u), r)) if u == "https://a.b" && r == (26..45))
         );
         assert!(link_at(s, 1).is_none());
+    }
+
+    #[test]
+    fn web_urls() {
+        let url = |s| web_url(s).unwrap();
+        assert_eq!(url(" a.b/c d "), "https://a.b/c%20d");
+        assert_eq!(url("HTTP://a.b"), "HTTP://a.b");
+        assert_eq!(url("a.b?u=http://c"), "https://a.b?u=http://c");
+        let s = format!("[x]({})", url("https://a.b/c_(d)"));
+        assert!(matches!(link_at(&s, 1), Some((_, r)) if r == (0..s.len())));
+        assert!(web_url("  ").is_none());
+        assert!(!is_web_link("file:///etc") && !is_web_link("a.md"));
+        assert!(can_link("a (b) ü") && !can_link("a\nb") && !can_link("a]"));
     }
 
     /// On the cursor's line, a link stays collapsed until the cursor touches it.

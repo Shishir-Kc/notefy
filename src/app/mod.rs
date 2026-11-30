@@ -13,6 +13,8 @@ mod share;
 mod sidebar;
 mod source;
 mod updates;
+mod web_link;
+mod web_pane;
 mod widgets;
 
 use crate::{
@@ -112,6 +114,10 @@ pub(crate) struct Notefy {
     check_hold: Option<egui::text_edit::TextEditState>,
     /// `[[` suggestion popup in the editor.
     link: LinkPopup,
+    /// "Add link" popup (`Some` = open).
+    web_link: Option<web_link::WebLink>,
+    /// Where the editor's cursor was last drawn (its bottom).
+    caret: egui::Pos2,
     /// Ctrl+click preview of a linked note.
     preview: Option<Preview>,
     /// Transient message for the status corner, and when it was set.
@@ -127,11 +133,14 @@ pub(crate) struct Notefy {
     invite: Option<invite::InviteDialog>,
     /// Source popup (`Some` = open).
     source: Option<source::SourceDialog>,
-    /// PDFs in the tabs to the right of the note (empty = pane closed) and the one shown.
-    pdfs: Vec<pdf_pane::PdfPane>,
+    /// PDFs and websites in the tabs to the right of the note (empty = pane closed) and the one
+    /// shown.
+    pdfs: Vec<pdf_pane::Pane>,
     pdf_at: usize,
+    /// Shows the websites (`None` = not running).
+    browser: Option<crate::browser::Browser>,
     /// The last PDF, just closed: still seen while the pane slides shut.
-    pdf_leaving: Option<pdf_pane::PdfPane>,
+    pdf_leaving: Option<pdf_pane::Pane>,
     /// The PDF pane is hidden, its tabs stay open.
     pdf_hidden: bool,
     /// The mouse is at the PDFs and the user isn't typing: Alt+number switches their tabs.
@@ -252,6 +261,8 @@ impl Notefy {
             typing: false,
             check_hold: None,
             link: LinkPopup::default(),
+            web_link: None,
+            caret: egui::Pos2::ZERO,
             preview: None,
             search: SearchState {
                 recent: load_paths("recent"),
@@ -275,6 +286,7 @@ impl Notefy {
             source: None,
             pdfs: vec![],
             pdf_at: 0,
+            browser: None,
             pdf_leaving: None,
             pdf_hidden: false,
             pdf_focus: false,
@@ -384,6 +396,7 @@ impl Notefy {
         self.tabs = vec![Tab::default()];
         self.active = 0;
         self.current = None;
+        self.web_link = None;
         self.pdfs.clear();
         self.pdf_leaving = None;
         self.buffer.clear();
@@ -416,6 +429,7 @@ impl Notefy {
     fn load(&mut self, path: Option<PathBuf>) {
         let before = self.current.clone();
         self.graph = None;
+        self.web_link = None;
         self.close_find();
         self.commit_title();
         self.save();
@@ -861,6 +875,13 @@ impl Notefy {
             Some(n) => self.switch_tab(n),
             None => {}
         }
+        // elsewhere Ctrl+K keeps its text box meaning
+        if ctx.memory(|m| m.has_focus(editor::editor_id()))
+            && !self.reading()
+            && ctx.input_mut(|i| i.consume_key(M::COMMAND, Key::K))
+        {
+            self.open_web_link(ctx);
+        }
         if open_folder {
             self.pick_vault(ctx);
         }
@@ -1046,6 +1067,7 @@ impl eframe::App for Notefy {
             });
 
         self.preview_popup(&ctx);
+        self.web_link_popup(&ctx);
         self.delete_dialog(&ctx);
         self.new_folder_dialog(&ctx);
         self.search_popup(&ctx);
@@ -1074,7 +1096,7 @@ const WELCOME: &str = r#"A tiny, fast, **Markdown-first** notes app written in R
 - Click the title above to rename the note
 
 ## Links
-Link notes Obsidian-style: type `[[` to pick a note, e.g. [[Ideas]]. **Click** it to open it in a new tab, **Ctrl+click** to preview.
+Link notes Obsidian-style: type `[[` to pick a note, e.g. [[Ideas]]. **Click** it to open it in a new tab, **Ctrl+click** to preview. `Ctrl+K` adds a link to a website.
 
 Markdown renders *live* as you type: **bold**, *italic*, `code`, ~~strike~~, ==highlight==, math $e^{i\pi} + 1 = 0$.
 

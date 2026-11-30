@@ -9,9 +9,10 @@ a "vault" folder.
 ```sh
 cargo run -- ~/notes   # run against a folder (default: last used, else ~/Notefy; a CLI path is not remembered)
 dev/share-local.sh     # sharing test: local B2 mock + Worker + Notefy (vault dev/vault, bucket files in dev/.local-b2)
-cargo test             # unit tests (pure logic: parsing, scanning, search)
+NOTEFY_UPDATE_DEMO=1 cargo run -- dev/vault   # shows the update popup (downloads for real, installs nothing)
+cargo test             # unit tests, incl. UI ones that feed egui simulated input
 cargo fmt              # always format before committing
-cargo clippy           # keep it warning-free
+cargo clippy           # keep it warning-free (two old `manual_strip` ones in live.rs are known)
 ```
 
 ## Module map
@@ -20,25 +21,28 @@ cargo clippy           # keep it warning-free
 |---|---|
 | `src/main.rs` | Entry point only: picks the vault path, starts eframe. |
 | `src/app/mod.rs` | `Notefy` struct (all app state), tabs + per-tab history (`load`, `open`, `step_history`, `switch_tab`, `open_new_tab`, `close_tab`), notes/folders (new, rename, move, delete, bookmarks), shortcuts, the per-frame `ui()` layout. |
-| `src/app/editor.rs` | Inline title + live-preview editor: `[[` suggestion popup, link click (new tab) / Ctrl+click (preview), insert at cursor, image insert, table grid lines, empty "New tab" page. |
-| `src/app/header.rs` | Browser-style tab strip; nav bar (back/forward, breadcrumb, reading-mode and bookmark toggles, ⋯ menu with Insert image/table and Delete). |
-| `src/app/sidebar.rs` | View switcher (files/search/bookmarks), tree toolbar, file tree with drag-and-drop, bookmarks list, vault switcher. |
+| `src/app/editor.rs` | Inline title + live-preview editor: `[[` suggestion popup, link click (new tab, PDFs in the pane) / Ctrl+click (preview), insert at cursor, image insert, table grid lines, empty "New tab" page. |
+| `src/app/header.rs` | Tab strip (a note dropped on + opens in a new tab); nav bar (back/forward, breadcrumb, reading-mode and bookmark toggles, ⋯ menu with Insert image/table and Delete). |
+| `src/app/sidebar.rs` | View switcher (files/search/bookmarks), tree toolbar, file tree with drag-and-drop, bookmarks list, vault switcher with the version. |
 | `src/app/graph.rs` | Graph view of `[[links]]` (force layout, pan/zoom, click to open), drawn in place of the editor. |
 | `src/app/share.rs` | Share dialog (note or whole vault, link or access code, read-only or editable) and applying cloud events, incl. web edits (taken if our copy is unchanged, else saved as `<name> (web edit).md`). |
 | `src/app/source.rs` | Source popup: the vault's PDFs by name, adding one (copied to `<vault>/Source/`). PDFs are never in the file tree. |
 | `src/app/pdf_pane.rs` | PDF pane beside the note: tabs, scroll, zoom, right-drag, text selection; asks `pdf.rs` for one visible page at a time. |
+| `src/app/web_pane.rs` | Websites in the same pane (`Pane::Web`): draws the browser's pictures, forwards mouse and keys, keeps the tab on the linked page. |
 | `src/app/invite.rs` | Invitation code dialog (turns the cloud on); its entry points show only while the cloud is off. |
-| `src/app/dialogs.rs` | Ctrl+Space search modal, delete confirmation, "New folder" prompt. |
+| `src/app/dialogs.rs` | Ctrl+Space search modal (notes, and PDFs by name), delete confirmation, "New folder" prompt. |
+| `src/app/web_link.rs` | "Add link" popup (Ctrl+K) at the cursor: text and URL, or only the URL for selected words. |
 | `src/app/find.rs` | Find bar (Ctrl+F / Alt+Space) for the open note. |
 | `src/app/help.rs` | Help modal (shortcuts, math expression docs) and the "Insert math expression" search. |
-| `src/app/widgets.rs` | Shared widgets: `icon_button`, `truncated` labels. |
+| `src/app/widgets.rs` | Shared widgets: `icon_button`, `truncated` labels, the `tabs` strip of notes and PDFs. |
 | `src/live.rs` | Markdown → styled `LayoutJob` (no egui widgets), link detection (`link_at`, `link_query`). Pure functions, well tested. |
 | `src/math.rs` | LaTeX formulas (`$…$`, `$$…$$`) → cached textures via RaTeX. `live.rs` hides the source and leaves a gap, `editor.rs` (`draw_formulas`) paints over it. |
 | `src/math_ref.rs` | The math expression list (`assets/math.txt`) and its search. A test typesets every entry. |
-| `src/vault.rs` | Disk side: `scan_dir` (tree + note list), `watch` (files changed from outside), `move_path`, `search_notes`. No UI. |
+| `src/vault.rs` | Disk side: `scan_dir` (tree + note list), `watch` (files changed from outside), `move_path`, `search_notes`, where links lead (`find_note`, `linked_note`, `new_note_path`, `find_pdf`), PDFs (`find_pdfs`, `add_source`). No UI. |
 | `src/cloud.rs` | Worker thread talking to `backend/`: uploads on save/rename/move/delete, pulls web edits on open, share-link API. Off until `redeem` swaps an invitation code for `~/.config/notefy/cloud` (token + API addresses, 0600). No UI. |
+| `src/browser.rs` | Runs the installed Chromium headless (DevTools protocol over a pipe) for `web_pane.rs`; Linux only, `None` elsewhere. No UI. |
 | `src/pdf.rs` | Opens a PDF, draws its pages and reads their text (hayro) on a worker thread. No UI. |
-| `src/app/updates.rs` | Update popup: now / later, then a card in the corner with the progress; the end is told there or by the desktop. `NOTEFY_UPDATE_DEMO=1` shows it in any build (downloads for real, installs nothing). |
+| `src/app/updates.rs` | Update popup: now / later, then a card in the corner with the progress; the end is told there or by the desktop. |
 | `src/update.rs` | Auto-update (installed copies only): finds and downloads a newer release, runs the bundled install script on it. The tag must match the version in `Cargo.toml`. No UI. |
 | `src/semantic.rs` | Meaning-based search: EmbeddingGemma (via `fastembed`) on a worker thread, index saved to `<vault>/.notefy/embeddings.bin`. No UI. |
 | `src/theme.rs` | Palette (`DARK`: `bg` page, `panel` sidebar/tab strip, `surface` hover), egui style, bundled fonts, `icon::*` (Codicons from the Nerd Font). |
@@ -74,11 +78,30 @@ Keep that pattern: new UI piece → new file in `src/app/`, methods on `Notefy`.
 - **Tabs:** `tabs` is never empty and `current == tabs[active].path`. Only `load()` changes
   the open note — go through `open`/`switch_tab`/`step_history`/`close_tab`, outside `mod.rs` never set
   `current` by hand. Anything that renames, moves or deletes files must call
-  `remap_paths` so tabs, their history and bookmarks follow (see `rename_current`,
+  `remap_paths` so tabs, their history, bookmarks and open PDFs follow (see `rename_current`,
   `move_item`, `delete_file`). `tabs_history_rename_delete` tests this.
 - **Inline title:** `title_edit` is committed (= file rename) by `commit_title()`, which
   `load()` calls first — so switching notes never loses a half-typed title.
-- Never overwrite a user's file on move/rename (`move_path` refuses; keep it that way).
+- Never overwrite a user's file on move/rename (`move_path` refuses; keep it that way), nor when a
+  link creates a note (`create_note`) or a PDF is added (`add_source`). Link targets are untrusted:
+  `vault::inside` keeps new notes in the vault.
+- **Missing notes:** `[[Name]]` and `[text](Name.md)` create next to the linking note;
+  `[[Folder/Name]]` starts at the vault, because that is how `find_note` looks it up.
+- **PDFs** are in `pdfs` (shown: `pdf_at`), never in the tree or `notes`. Change them through
+  `open_pdf`/`switch_pdf`/`close_pdf`/`remap_pdfs`. `PdfPane::offset` is the truth for scrolling, the
+  `ScrollArea` is shared by the tabs (`fresh` restores it). Files are untrusted: all hayro calls run
+  in `safely` on the worker.
+- **Websites:** pictures are acknowledged by the UI, which is what keeps the browser from sending more
+  than is drawn; only the shown tab casts. Only `live::is_web_link` addresses are opened, and a tab
+  never leaves its link's page: `going` (loads), `at` (history API, caches), new tabs closed in `browser.rs`. After a change:
+  `cargo test -- --ignored website` (real browser).
+- **Alt+number** needs `pdf_focus` (is the mouse on the PDFs, and not typing?), and must eat the
+  digit that arrives as text with it.
+- **A hidden window isn't drawn** (Wayland): no frame runs, so state set in `ui()` goes stale. What
+  must happen then (the end of an update) is done by the worker thread.
+- **Releases:** bump `Cargo.toml`, commit, push tag `v<same version>` (CI checks), wait for the
+  release, then `npm run deploy` in `backend/` so the install scripts on the website match. The
+  updater runs the script bundled in the *installed* version, so a broken one can't fix itself.
 - Saving: `open()` saves the current note first; autosave fires 1s after the last edit.
 
 ## Style

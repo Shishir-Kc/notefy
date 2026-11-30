@@ -2823,8 +2823,9 @@ dependencies = [
 
 [[package]]
 name = "notefy"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
+ "base64 0.22.1",
  "eframe",
  "fastembed",
  "hayro",
@@ -2835,6 +2836,7 @@ dependencies = [
  "rfd",
  "serde_json",
  "ureq",
+ "zune-jpeg",
 ]
 
 [[package]]

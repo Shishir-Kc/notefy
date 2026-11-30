@@ -1,6 +1,6 @@
 [package]
 name = "notefy"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2024"
 
 [dependencies]
@@ -17,3 +17,10 @@ ratex-types = "0.1.16"
 serde_json = "1"
 ureq = "3"
 hayro = "0.9"
+# pictures of websites: both already built for hayro / fastembed
+base64 = "0.22"
+zune-jpeg = "0.5"
+
+# too slow for moving pictures otherwise
+[profile.dev.package.zune-jpeg]
+opt-level = 3
