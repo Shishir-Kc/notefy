@@ -1,0 +1,42 @@
+# Installs (or updates) Notefy for the current user. No administrator rights needed.
+#   irm https://notefy.shishirkhatri.com.np/install.ps1 | iex
+& {
+	$ErrorActionPreference = 'Stop'
+	$ProgressPreference = 'SilentlyContinue' # the progress bar makes downloads very slow
+	[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+
+	# where the release files are (override for testing)
+	$files = if ($env:NOTEFY_FILES) { $env:NOTEFY_FILES } else { 'https://github.com/Shishir-Kc/notefy/releases/latest/download' }
+	$archive = 'notefy-windows-x86_64.zip'
+	if (-not [Environment]::Is64BitOperatingSystem) { throw 'Notefy needs 64-bit Windows.' }
+	$dir = Join-Path $env:LOCALAPPDATA 'Programs\Notefy'
+	$tmp = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid())
+	New-Item -ItemType Directory $tmp | Out-Null
+	try {
+		Write-Host 'Downloading Notefy...'
+		Invoke-WebRequest "$files/$archive" -OutFile "$tmp\$archive" -UseBasicParsing
+		Invoke-WebRequest "$files/SHA256SUMS" -OutFile "$tmp\SHA256SUMS" -UseBasicParsing
+		$line = Get-Content "$tmp\SHA256SUMS" | Where-Object { $_ -like "* $archive" }
+		$hash = (Get-FileHash "$tmp\$archive" -Algorithm SHA256).Hash
+		if (-not $line -or ($line -split ' ')[0] -ne $hash) { throw 'The download is damaged (checksum mismatch), try again.' }
+		Expand-Archive "$tmp\$archive" "$tmp\out"
+
+		if (Get-Process notefy -ErrorAction SilentlyContinue) { throw 'Close Notefy first, then run this again.' }
+		New-Item -ItemType Directory $dir -Force | Out-Null
+		Copy-Item "$tmp\out\*" $dir -Force
+
+		$menu = [Environment]::GetFolderPath('Programs')
+		$link = (New-Object -ComObject WScript.Shell).CreateShortcut("$menu\Notefy.lnk")
+		$link.TargetPath = "$dir\notefy.exe"
+		$link.WorkingDirectory = $env:USERPROFILE
+		$link.IconLocation = "$dir\logo.ico"
+		$link.Save()
+
+		if (-not (Test-Path "$env:SystemRoot\System32\vcruntime140_1.dll")) {
+			Write-Warning 'Notefy also needs the Microsoft Visual C++ runtime: https://aka.ms/vs/17/release/vc_redist.x64.exe'
+		}
+		Write-Host 'Notefy is installed. Start it from the Start menu.'
+	} finally {
+		Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+	}
+}

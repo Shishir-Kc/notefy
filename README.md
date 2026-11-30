@@ -5,7 +5,23 @@
 A fast, Obsidian-inspired Markdown notes app written in Rust (egui/eframe).
 Dark theme: charcoal black with milky-white text.
 
-## Run
+## Install
+
+Linux (64-bit Intel/AMD):
+
+```sh
+curl -fsSL https://notefy.shishirkhatri.com.np/install.sh | sh
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://notefy.shishirkhatri.com.np/install.ps1 | iex
+```
+
+Run it again to update.
+
+## Run from source
 
 ```sh
 cargo run --release            # vault defaults to ~/Notefy
