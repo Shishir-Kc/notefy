@@ -760,6 +760,12 @@ impl Notefy {
     /// Move a file or folder `src` into the folder `dest_dir`.
     pub(crate) fn move_item(&mut self, src: &Path, dest_dir: &Path) {
         self.save();
+        // downloaded notes stay with their download: elsewhere they'd be uploaded as our own
+        let of = |p: &Path| crate::cloud::download_of(&self.vault, p).map(|d| d.0);
+        if of(src) != of(&dest_dir.join("_")) {
+            self.flash("Downloaded notes can't be moved out of their folder, nor others in");
+            return;
+        }
         let dest = match move_path(src, dest_dir) {
             Ok(Some(d)) => d,
             Ok(None) => return, // dropped where it already is

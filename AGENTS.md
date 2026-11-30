@@ -93,7 +93,7 @@ Keep that pattern: new UI piece → new file in `src/app/`, methods on `Notefy`.
   `ScrollArea` is shared by the tabs (`fresh` restores it). Files are untrusted: all hayro calls run
   in `safely` on the worker.
 - **Downloaded notes** (a `.notefy-download` file in their folder, `cloud::download_of`) are never uploaded or shared
-  (`Api::push`); they only go to their owner as reviews.
+  (`Api::push`), nor moved out of it (`move_item`); they only go to their owner as reviews.
 - **Websites:** pictures are acknowledged by the UI, which is what keeps the browser from sending more
   than is drawn; only the shown tab casts. Only `live::is_web_link` addresses are opened, and a tab
   never leaves its link's page: `going` (loads), `at` (history API, caches), new tabs closed in `browser.rs`. After a change:

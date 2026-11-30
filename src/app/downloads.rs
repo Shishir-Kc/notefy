@@ -309,6 +309,17 @@ mod tests {
         assert_eq!(fs::read_to_string(&a).unwrap(), "new");
         assert_eq!(app.buffer, "new");
 
+        // a downloaded note can't be made one of our own by moving it
+        let d = v.join("Downloads/X");
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join(".notefy-download"), "{}").unwrap();
+        fs::write(d.join("n.md"), "theirs").unwrap();
+        app.move_item(&d.join("n.md"), &v);
+        app.move_item(&a, &d);
+        assert!(d.join("n.md").exists() && a.exists());
+        app.move_item(&d, &v); // the whole download can
+        assert!(v.join("X/n.md").exists());
+
         // changed since: kept, the review goes next to it
         app.reviews = vec![review("a.md", "other", "1".into())];
         app.answer_review(0, true);
