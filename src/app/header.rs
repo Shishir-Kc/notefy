@@ -143,6 +143,7 @@ impl Notefy {
         let reading = self.reading();
         let mut pick_image = false;
         let mut share = false;
+        let mut invite = false;
         let mut math = false;
         let mut table: Option<(usize, usize)> = None;
 
@@ -233,6 +234,13 @@ impl Notefy {
                             share = true;
                             ui.close();
                         }
+                        if ui
+                            .button(format!("{}  Invitation code…", icon::KEY))
+                            .clicked()
+                        {
+                            invite = true;
+                            ui.close();
+                        }
                         ui.separator();
                         if ui.button(format!("{}  Delete note", icon::TRASH)).clicked() {
                             delete = true;
@@ -280,6 +288,9 @@ impl Notefy {
         }
         if math {
             self.math_picker = Some(Default::default());
+        }
+        if invite {
+            self.invite = Some(Default::default());
         }
         if share {
             self.open_share();

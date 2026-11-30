@@ -117,6 +117,7 @@ pub(crate) mod icon {
     pub const LINK: &str = "\u{eb15}";
     pub const COPY: &str = "\u{ebcc}";
     pub const LOCK: &str = "\u{ea75}";
+    pub const KEY: &str = "\u{eb11}";
     pub const GLOBE: &str = "\u{eb01}";
     pub const HELP: &str = "\u{eb32}";
     pub const MATH: &str = "\u{eb64}";

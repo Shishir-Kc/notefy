@@ -7,6 +7,7 @@ mod find;
 mod graph;
 mod header;
 mod help;
+mod invite;
 mod share;
 mod sidebar;
 mod widgets;
@@ -104,12 +105,14 @@ pub(crate) struct Notefy {
     /// Transient message for the status corner, and when it was set.
     status: String,
     status_at: Instant,
-    /// Cloud copy + share links (`None` = no `~/.config/notefy/cloud`).
+    /// Cloud copy + share links (`None` = no invitation code accepted yet).
     cloud: Option<Cloud>,
     /// Help (`Some` = open), showing this page.
     help: Option<usize>,
     /// "Insert math expression" popup (`Some` = open).
     math_picker: Option<help::MathPicker>,
+    /// Invitation code dialog (`Some` = open).
+    invite: Option<invite::InviteDialog>,
     /// Share dialog (`Some` = open).
     share: Option<share::ShareDialog>,
 }
@@ -161,8 +164,7 @@ impl Notefy {
         apply_theme(&cc.egui_ctx);
         let mut app = Self::with_vault(vault);
         app.index_at = Some(Instant::now() + INDEX_DELAY);
-        let ctx = cc.egui_ctx.clone();
-        app.cloud = Cloud::from_config(move || ctx.request_repaint());
+        app.start_cloud(&cc.egui_ctx);
         if let Some(cur) = app.current.clone() {
             app.cloud(Job::Pull {
                 vault: app.vault.clone(),
@@ -229,6 +231,7 @@ impl Notefy {
             cloud: None,
             help: None,
             math_picker: None,
+            invite: None,
             share: None,
         };
         app.refresh();
@@ -936,6 +939,7 @@ impl eframe::App for Notefy {
         self.new_folder_dialog(&ctx);
         self.search_popup(&ctx);
         self.share_dialog(&ctx);
+        self.invite_dialog(&ctx);
         self.help_dialog(&ctx);
         self.math_picker(&ctx);
     }

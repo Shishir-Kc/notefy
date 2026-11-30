@@ -11,8 +11,127 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
-/// Config file: backend URL on line 1, API token on line 2. No file = cloud off.
-pub(crate) const CONFIG: &str = "cloud";
+/// Config file, written by `redeem`: the token, then the API addresses (see `Access::parse`).
+/// No file = cloud off.
+const CONFIG: &str = "cloud";
+
+/// Where invitation codes are checked; `NOTEFY_BACKEND` overrides it (local testing).
+const BACKEND: &str = "https://notefy-backend.arcademia-learn.workers.dev";
+
+/// What an invitation code unlocks: a personal token and the addresses it works at.
+#[derive(Clone, Debug, PartialEq)]
+struct Access {
+    token: String,
+    upload: String,
+    download: String,
+    shares: String,
+    /// Share links are `<links>/<id>/`.
+    links: String,
+}
+
+impl Access {
+    /// One value per line: token, upload, download, shares, links.
+    fn parse(text: &str) -> Option<Self> {
+        let mut lines = text.lines().map(|l| l.trim().to_string());
+        let a = Self {
+            token: lines.next()?,
+            upload: lines.next()?,
+            download: lines.next()?,
+            shares: lines.next()?,
+            links: lines.next()?,
+        };
+        (!a.token.is_empty() && a.urls().iter().all(|u| secure(u))).then_some(a)
+    }
+
+    fn urls(&self) -> [&String; 4] {
+        [&self.upload, &self.download, &self.shares, &self.links]
+    }
+
+    /// The backend's answer to a code. Addresses outside `base` are refused: the token would
+    /// be sent there.
+    fn from_reply(base: &str, v: &Value) -> Option<Self> {
+        let api = |k: &str| Some(v["api"][k].as_str()?.to_string());
+        let a = Self {
+            token: v["token"].as_str()?.into(),
+            upload: api("upload")?,
+            download: api("download")?,
+            shares: api("shares")?,
+            links: api("links")?,
+        };
+        let own = |u: &&String| u.starts_with(&format!("{base}/"));
+        let one_line = |s: &&String| !s.contains(char::is_whitespace);
+        let ok = !a.token.is_empty()
+            && a.urls().iter().all(own)
+            && a.urls().iter().all(one_line)
+            && one_line(&&a.token);
+        ok.then_some(a)
+    }
+
+    /// Save for the next start, readable only by this user.
+    fn save(&self, file: &Path) -> std::io::Result<()> {
+        use std::io::Write;
+        if let Some(dir) = file.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        // written next to it and moved over, so a failed write keeps the old token
+        let tmp = file.with_extension("new");
+        let _ = fs::remove_file(&tmp);
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+        let mut f = opts.open(&tmp)?;
+        writeln!(f, "{}", self.token)?;
+        for u in self.urls() {
+            writeln!(f, "{u}")?;
+        }
+        f.sync_all()?;
+        fs::rename(&tmp, file)
+    }
+}
+
+/// Tokens and codes only travel encrypted (plain http just to this computer, for testing).
+fn secure(url: &str) -> bool {
+    let local = |h: &str| {
+        url == h || url.starts_with(&format!("{h}:")) || url.starts_with(&format!("{h}/"))
+    };
+    url.starts_with("https://") || local("http://localhost") || local("http://127.0.0.1")
+}
+
+fn agent() -> ureq::Agent {
+    ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(60)))
+            .build(),
+    )
+}
+
+/// Have the backend check an invitation code and save the access it grants. Blocks.
+pub(crate) fn redeem(code: &str) -> Result<(), String> {
+    let base = std::env::var("NOTEFY_BACKEND").unwrap_or_else(|_| BACKEND.into());
+    let base = base.trim_end_matches('/');
+    if !secure(base) {
+        return Err("The backend address must use https".into());
+    }
+    let body = serde_json::json!({ "code": code.trim() }).to_string();
+    let mut r = agent()
+        .post(format!("{base}/invite"))
+        .header("content-type", "application/json")
+        .send(body.as_bytes())
+        .map_err(|e| format!("Server unreachable: {e}"))?;
+    match r.status().as_u16() {
+        200 => {}
+        403 => return Err("This code is wrong, already used or expired".into()),
+        429 => return Err("Too many tries, wait a minute".into()),
+        s => return Err(format!("The server couldn't check the code ({s})")),
+    }
+    let reply: Value = serde_json::from_str(&read(&mut r)?).map_err(|e| e.to_string())?;
+    Access::from_reply(base, &reply)
+        .ok_or("Bad reply from the server")?
+        .save(&config_file(CONFIG))
+        .map_err(|e| format!("Code accepted, but saving the access failed: {e}"))
+}
 
 /// A share link as the backend lists it.
 #[derive(Clone)]
@@ -86,21 +205,9 @@ impl Cloud {
     /// Start the worker if the config file exists; `wake` is called after each event (repaint).
     pub(crate) fn from_config(wake: impl Fn() + Send + 'static) -> Option<Self> {
         let cfg = fs::read_to_string(config_file(CONFIG)).ok()?;
-        let mut lines = cfg.lines().map(str::trim);
-        let base = lines.next()?.trim_end_matches('/').to_string();
-        let token = lines.next()?.to_string();
-        if base.is_empty() || token.is_empty() {
-            return None;
-        }
         let api = Api {
-            base,
-            token,
-            agent: ureq::Agent::new_with_config(
-                ureq::Agent::config_builder()
-                    .http_status_as_error(false)
-                    .timeout_global(Some(Duration::from_secs(60)))
-                    .build(),
-            ),
+            access: Access::parse(&cfg)?,
+            agent: agent(),
         };
         let (tx, jobs) = channel();
         let (out, rx) = channel();
@@ -128,8 +235,7 @@ impl Cloud {
 }
 
 struct Api {
-    base: String,
-    token: String,
+    access: Access,
     agent: ureq::Agent,
 }
 
@@ -143,7 +249,11 @@ impl Api {
             }
             Job::Pull { vault, path } => self.pull(&vault, &path)?.into_iter().collect(),
             Job::Delete { vault, path } => {
-                let r = self.call(self.agent.delete(self.file_url(&vault, &path)?))?;
+                let r = self.call(self.agent.delete(file_url(
+                    &self.access.upload,
+                    &vault,
+                    &path,
+                )?))?;
                 check(&r, "Cloud delete", &path)?;
                 vec![]
             }
@@ -171,7 +281,7 @@ impl Api {
                 });
                 let mut r = self.call_body(
                     self.agent
-                        .post(format!("{}/shares", self.base))
+                        .post(&self.access.shares)
                         .header("content-type", "application/json"),
                     body.to_string().into_bytes(),
                 )?;
@@ -185,7 +295,7 @@ impl Api {
             }
             Job::ListShares { vault } => vec![Event::Shares(self.list(&vault)?)],
             Job::Unshare { vault, id } => {
-                let r = self.call(self.agent.delete(format!("{}/shares/{id}", self.base)))?;
+                let r = self.call(self.agent.delete(format!("{}/{id}", self.access.shares)))?;
                 check(&r, "Stopping the share", &vault)?;
                 vec![Event::Shares(self.list(&vault)?)]
             }
@@ -201,7 +311,7 @@ impl Api {
             .is_some_and(|x| x.eq_ignore_ascii_case("md"));
         let mut req = self
             .agent
-            .put(self.file_url(vault, path)?)
+            .put(file_url(&self.access.upload, vault, path)?)
             .header("x-mtime", mtime_ms(path))
             .header(
                 "content-type",
@@ -224,7 +334,10 @@ impl Api {
 
     /// The note's web edits, if its cloud copy was last written by a share link.
     fn pull(&self, vault: &Path, path: &Path) -> Result<Option<Event>, String> {
-        let mut r = self.call(self.agent.get(self.file_url(vault, path)?))?;
+        let mut r = self.call(
+            self.agent
+                .get(file_url(&self.access.download, vault, path)?),
+        )?;
         if r.status() == 404 {
             return Ok(None);
         }
@@ -247,7 +360,11 @@ impl Api {
     }
 
     fn list(&self, vault: &Path) -> Result<Vec<ShareInfo>, String> {
-        let url = format!("{}/shares?vault={}", self.base, encode(&vault_name(vault)));
+        let url = format!(
+            "{}?vault={}",
+            self.access.shares,
+            encode(&vault_name(vault))
+        );
         let mut r = self.call(self.agent.get(url))?;
         check(&r, "Listing links", vault)?;
         let v: Value = serde_json::from_str(&read(&mut r)?).map_err(|e| e.to_string())?;
@@ -264,7 +381,7 @@ impl Api {
     fn share_info(&self, v: &Value) -> Option<ShareInfo> {
         let id = v["id"].as_str()?.to_string();
         Some(ShareInfo {
-            url: format!("{}/s/{id}/", self.base),
+            url: format!("{}/{id}/", self.access.links),
             path: v["path"].as_str()?.into(),
             edit: v["edit"].as_bool()?,
             code: v["code"].as_str()?.into(),
@@ -273,22 +390,11 @@ impl Api {
         })
     }
 
-    fn file_url(&self, vault: &Path, path: &Path) -> Result<String, String> {
-        let rel = rel_key(vault, path)
-            .ok_or_else(|| format!("{} is outside the vault", path.display()))?;
-        Ok(format!(
-            "{}/files/{}/{}",
-            self.base,
-            encode(&vault_name(vault)),
-            encode(&rel)
-        ))
-    }
-
     fn call(
         &self,
         req: ureq::RequestBuilder<ureq::typestate::WithoutBody>,
     ) -> Result<Resp, String> {
-        req.header("authorization", format!("Bearer {}", self.token))
+        req.header("authorization", format!("Bearer {}", self.access.token))
             .call()
             .map_err(|e| format!("Cloud unreachable: {e}"))
     }
@@ -298,16 +404,26 @@ impl Api {
         req: ureq::RequestBuilder<ureq::typestate::WithBody>,
         body: Vec<u8>,
     ) -> Result<Resp, String> {
-        req.header("authorization", format!("Bearer {}", self.token))
+        req.header("authorization", format!("Bearer {}", self.access.token))
             .send(&body[..])
             .map_err(|e| format!("Cloud unreachable: {e}"))
     }
 }
 
+fn file_url(base: &str, vault: &Path, path: &Path) -> Result<String, String> {
+    let rel =
+        rel_key(vault, path).ok_or_else(|| format!("{} is outside the vault", path.display()))?;
+    Ok(format!(
+        "{base}/{}/{}",
+        encode(&vault_name(vault)),
+        encode(&rel)
+    ))
+}
+
 fn check(r: &Resp, what: &str, path: &Path) -> Result<(), String> {
     match r.status().as_u16() {
         200..=299 | 404 => Ok(()), // 404 on delete: already gone
-        401 => Err("Cloud rejected the API token (check ~/.config/notefy/cloud)".into()),
+        401 => Err("The server refused access: enter a new invitation code".into()),
         s => Err(format!("{what} failed for {} ({s})", path.display())),
     }
 }
@@ -363,6 +479,45 @@ pub(crate) fn mtime_ms(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn access_is_checked_and_saved_privately() {
+        let base = "https://b.example";
+        let reply = |upload: &str| {
+            serde_json::json!({ "token": "t", "api": {
+                "upload": upload, "download": "https://b.example/files",
+                "shares": "https://b.example/shares", "links": "https://b.example/s",
+            }})
+        };
+        let a = Access::from_reply(base, &reply("https://b.example/files")).unwrap();
+        for bad in [
+            "https://evil.example/files",
+            "https://b.example.evil/files",
+            "http://b.example/files",
+            "https://b.example/x\ny",
+        ] {
+            assert_eq!(Access::from_reply(base, &reply(bad)), None, "{bad}");
+        }
+        assert_eq!(Access::from_reply(base, &serde_json::json!({})), None);
+
+        let dir = std::env::temp_dir().join(format!("notefy-access-{}", std::process::id()));
+        let file = dir.join("cloud");
+        a.save(&file).unwrap();
+        a.save(&file).unwrap(); // replaces
+        assert_eq!(Access::parse(&fs::read_to_string(&file).unwrap()), Some(a));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        fs::remove_dir_all(&dir).unwrap();
+
+        // the old two-line file and plain http are refused
+        assert_eq!(Access::parse("https://b.example\ntoken\n"), None);
+        assert!(secure("http://localhost:8787") && secure("https://x"));
+        assert!(!secure("http://x") && !secure("http://localhost.evil"));
+    }
 
     #[test]
     fn keys_keep_vault_hierarchy() {
