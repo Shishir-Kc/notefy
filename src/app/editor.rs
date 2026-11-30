@@ -1,6 +1,7 @@
 //! The live-preview editor: text input, `[[` link suggestions, link clicks,
 //! Ctrl+click previews and inserting text/images/tables at the cursor.
 
+use super::widgets::{fit_width, note_row_text};
 use super::*;
 use crate::{icon, live, vault::*};
 use eframe::egui::{self, Color32, FontId, Key, Margin, RichText, Stroke};
@@ -289,10 +290,12 @@ impl Notefy {
                                     .corner_radius(6)
                                     .inner_margin(Margin::same(6))
                                     .show(ui, |ui| {
-                                        ui.set_width(300.0);
+                                        ui.set_width(fit_width(ui.ctx(), 340.0));
+                                        ui.spacing_mut().item_spacing.y = 0.0;
+                                        const ROW: f32 = 30.0;
                                         // explicit height (see search_popup): grows with the results
                                         let list_h =
-                                            (self.link.results.len() as f32 * 32.0).min(260.0);
+                                            (self.link.results.len() as f32 * ROW).min(260.0);
                                         egui::ScrollArea::vertical()
                                             .max_height(list_h)
                                             .min_scrolled_height(list_h)
@@ -312,32 +315,35 @@ impl Notefy {
                                                         .map(|d| d.to_string_lossy().into_owned())
                                                         .unwrap_or_default();
                                                     let active = i == self.link.sel;
-                                                    let r = ui.add_sized(
-                                                        [ui.available_width(), 26.0],
-                                                        egui::Button::selectable(
-                                                            active,
-                                                            RichText::new(format!(
-                                                                "{}  {name}",
-                                                                icon::FILE
-                                                            ))
-                                                            .color(if active {
-                                                                p.link
-                                                            } else {
-                                                                p.text
-                                                            }),
+                                                    let (rect, r) = ui.allocate_exact_size(
+                                                        egui::vec2(ui.available_width(), ROW),
+                                                        egui::Sense::click(),
+                                                    );
+                                                    if active || r.hovered() {
+                                                        ui.painter()
+                                                            .rect_filled(rect, 4.0, p.surface);
+                                                    }
+                                                    let color =
+                                                        if active { p.link } else { p.text };
+                                                    ui.painter().text(
+                                                        egui::pos2(
+                                                            rect.left() + 16.0,
+                                                            rect.center().y,
                                                         ),
+                                                        egui::Align2::CENTER_CENTER,
+                                                        icon::FILE,
+                                                        FontId::proportional(14.0),
+                                                        color,
                                                     );
                                                     // folder hint tells same-named notes apart
-                                                    if !folder.is_empty() {
-                                                        ui.painter().text(
-                                                            r.rect.right_center()
-                                                                - egui::vec2(8.0, 0.0),
-                                                            egui::Align2::RIGHT_CENTER,
-                                                            &folder,
-                                                            FontId::proportional(11.5),
-                                                            p.muted,
-                                                        );
-                                                    }
+                                                    note_row_text(
+                                                        ui,
+                                                        &r,
+                                                        rect.left() + 32.0..rect.right() - 10.0,
+                                                        (&name, &folder),
+                                                        (14.5, color),
+                                                        active,
+                                                    );
                                                     if active && (up || down) {
                                                         r.scroll_to_me(None);
                                                     }
@@ -583,11 +589,12 @@ impl Notefy {
                     .corner_radius(6)
                     .inner_margin(Margin::same(14))
                     .show(ui, |ui| {
-                        ui.set_width(PREVIEW_W);
+                        let w = fit_width(ctx, PREVIEW_W);
+                        ui.set_width(w);
                         ui.label(RichText::new(&pv.title).size(15.0).strong());
                         ui.separator();
                         // lay out first so the popup is sized to this note, not the last one
-                        let job = live::layout(&pv.body, None, None, &theme, PREVIEW_W);
+                        let job = live::layout(&pv.body, None, None, &theme, w);
                         let galley = ui.fonts_mut(|f| f.layout_job(job));
                         let h = galley.size().y.min(body_h);
                         egui::ScrollArea::vertical()
