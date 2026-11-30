@@ -11,6 +11,7 @@ Makes single-use invitation codes and prints one per line.
 
   -n, --count <1-100>   how many codes (default 1)
   -d, --days <1-365>    how long they stay valid (default 30)
+      --forever         never expires (still works only once)
       --local           for the local test server instead of the deployed one
   -h, --help            show this`;
 
@@ -25,6 +26,7 @@ try {
 		options: {
 			count: { type: "string", short: "n", default: "1" },
 			days: { type: "string", short: "d", default: "30" },
+			forever: { type: "boolean", default: false },
 			local: { type: "boolean", default: false },
 			help: { type: "boolean", short: "h", default: false },
 		},
@@ -46,7 +48,7 @@ const days = number("days", 365);
 
 const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 32, no look-alikes; 16 of them = 80 bits
 const codes = Array.from({ length: count }, () => Array.from(randomBytes(16), (b) => chars[b % 32]).join(""));
-const expires = Math.floor(Date.now() / 1000) + days * 86400;
+const expires = args.forever ? 253402300799 : Math.floor(Date.now() / 1000) + days * 86400; // the end of the year 9999
 const rows = codes.map((c) => `('${createHash("sha256").update(c).digest("hex")}', ${expires})`);
 const sql = `INSERT INTO invites (code_hash, expires) VALUES ${rows.join(", ")}`;
 try {
@@ -59,4 +61,4 @@ try {
 	fail("no codes were saved (is `npx wrangler login` done?)");
 }
 for (const c of codes) console.log(c.match(/.{4}/g).join("-"));
-console.error(`Valid once each, until ${new Date(expires * 1000).toDateString()}.`);
+console.error(`Valid once each, ${args.forever ? "with no end date" : `until ${new Date(expires * 1000).toDateString()}`}.`);
