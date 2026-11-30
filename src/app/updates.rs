@@ -11,6 +11,8 @@ use crate::{
 use eframe::egui::{self, Margin, RichText, Stroke};
 use std::sync::mpsc::Sender;
 
+/// How often to look for a newer release.
+const CHECK: Duration = Duration::from_secs(60);
 /// Seconds each tip is shown.
 const TIP_SECS: f64 = 7.0;
 const TIPS: &[&str] = &[
@@ -63,14 +65,22 @@ enum Progress {
 }
 
 impl Notefy {
-    /// Look for a newer release in the background.
+    /// Look for a newer release in the background, now and every `CHECK`. Each is told once, so
+    /// "later" lasts until the next launch or release.
     pub(crate) fn check_update(&mut self, ctx: &egui::Context) {
         let (tx, rx) = channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            if let Some(tag) = update::check() {
-                let _ = tx.send(tag);
-                ctx.request_repaint();
+            let mut told = None;
+            loop {
+                if let Some(tag) = update::check().filter(|t| told.as_ref() != Some(t)) {
+                    if tx.send(tag.clone()).is_err() {
+                        return;
+                    }
+                    told = Some(tag);
+                    ctx.request_repaint();
+                }
+                std::thread::sleep(CHECK);
             }
         });
         self.newer = Some(rx);
@@ -91,7 +101,7 @@ impl Notefy {
         // not over another dialog
         if self.update.is_none()
             && ctx.memory(|m| m.top_modal_layer().is_none())
-            && let Some(Ok(tag)) = self.newer.as_ref().map(|rx| rx.try_recv())
+            && let Some(tag) = self.newer.as_ref().and_then(|rx| rx.try_iter().last())
         {
             self.update = Some(UpdateDialog {
                 tag,
@@ -372,10 +382,12 @@ mod tests {
         app.newer = Some(rx);
         frame(&mut app, true);
         assert!(app.update.is_none());
+        tx.send("v9.9.8".to_string()).unwrap();
         tx.send("v9.9.9".to_string()).unwrap();
         for _ in 0..5 {
             frame(&mut app, true);
         }
+        assert_eq!(app.update.as_ref().unwrap().tag, "v9.9.9"); // only the newest
         let asked = app.update.as_ref().unwrap().from;
         assert!(asked.center().distance(screen.center()) < 5.0, "{asked:?}");
         assert_eq!(card(), None);

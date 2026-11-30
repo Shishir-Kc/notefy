@@ -30,7 +30,7 @@ fn demo() -> bool {
 }
 
 /// Tag of a release newer than this build, if this is an installed copy (not a dev build).
-/// Blocks. Offline or GitHub down: none, the next launch tries again.
+/// Blocks. Offline or GitHub down: none, the next check tries again.
 pub(crate) fn check() -> Option<String> {
     if demo() {
         return latest();
