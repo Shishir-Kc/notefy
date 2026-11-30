@@ -57,13 +57,8 @@ impl Notefy {
                 let title = format!("{}  Invitation code", icon::KEY);
                 ui.label(RichText::new(title).size(16.0).strong());
                 ui.add_space(8.0);
-                let about = if self.cloud.is_some() {
-                    "This computer is connected. Another code starts a new, empty cloud space: \
-                     links and cloud copies made so far can't be reached from here any more."
-                } else {
-                    "Enter your code to turn on cloud copies and sharing. Notes you save are \
-                     then uploaded to the Notefy server."
-                };
+                let about = "Enter your code to turn on cloud copies and sharing. Notes you save \
+                             are then uploaded to the Notefy server.";
                 ui.label(RichText::new(about).size(13.0).color(p.muted));
                 ui.add_space(10.0);
                 let r = ui.add_enabled(

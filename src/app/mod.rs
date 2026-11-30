@@ -113,6 +113,8 @@ pub(crate) struct Notefy {
     math_picker: Option<help::MathPicker>,
     /// Invitation code dialog (`Some` = open).
     invite: Option<invite::InviteDialog>,
+    /// The auto-update's outcome arrives here (`None` = done).
+    updating: Option<Receiver<Result<Option<String>, String>>>,
     /// Share dialog (`Some` = open).
     share: Option<share::ShareDialog>,
 }
@@ -165,6 +167,13 @@ impl Notefy {
         let mut app = Self::with_vault(vault);
         app.index_at = Some(Instant::now() + INDEX_DELAY);
         app.start_cloud(&cc.egui_ctx);
+        let (tx, rx) = channel();
+        let ctx = cc.egui_ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::update::run());
+            ctx.request_repaint();
+        });
+        app.updating = Some(rx);
         if let Some(cur) = app.current.clone() {
             app.cloud(Job::Pull {
                 vault: app.vault.clone(),
@@ -232,6 +241,7 @@ impl Notefy {
             help: None,
             math_picker: None,
             invite: None,
+            updating: None,
             share: None,
         };
         app.refresh();
@@ -303,6 +313,19 @@ impl Notefy {
             }
             _ => {}
         }
+    }
+
+    /// Report the auto-update's outcome once it arrives.
+    fn updated(&mut self) {
+        match self.updating.as_ref().map(|rx| rx.try_recv()) {
+            None | Some(Err(TryRecvError::Empty)) => return,
+            Some(Ok(Ok(Some(v)))) => {
+                self.flash(format!("Notefy {v} is installed: restart to use it"));
+            }
+            Some(Ok(Err(e))) => self.flash(format!("Update failed: {e}")),
+            Some(Ok(Ok(None)) | Err(TryRecvError::Disconnected)) => {}
+        }
+        self.updating = None;
     }
 
     /// Let the user choose a new root folder.
@@ -852,6 +875,7 @@ impl eframe::App for Notefy {
         self.shortcuts(&ctx);
         self.cloud_events(&ctx);
         self.picked(&ctx);
+        self.updated();
 
         // load the model only once the window is up (a search before that starts it anyway)
         if let Some(at) = self.index_at {

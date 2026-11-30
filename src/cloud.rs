@@ -18,6 +18,9 @@ const CONFIG: &str = "cloud";
 /// Where invitation codes are checked; `NOTEFY_BACKEND` overrides it (local testing).
 const BACKEND: &str = "https://notefy.shishirkhatri.com.np";
 
+/// Error when the token no longer works: the app then asks for a code again.
+pub(crate) const REFUSED: &str = "The server refused access: enter a new invitation code";
+
 /// What an invitation code unlocks: a personal token and the addresses it works at.
 #[derive(Clone, Debug, PartialEq)]
 struct Access {
@@ -98,7 +101,7 @@ fn secure(url: &str) -> bool {
     url.starts_with("https://") || local("http://localhost") || local("http://127.0.0.1")
 }
 
-fn agent() -> ureq::Agent {
+pub(crate) fn agent() -> ureq::Agent {
     ureq::Agent::new_with_config(
         ureq::Agent::config_builder()
             .http_status_as_error(false)
@@ -423,7 +426,7 @@ fn file_url(base: &str, vault: &Path, path: &Path) -> Result<String, String> {
 fn check(r: &Resp, what: &str, path: &Path) -> Result<(), String> {
     match r.status().as_u16() {
         200..=299 | 404 => Ok(()), // 404 on delete: already gone
-        401 => Err("The server refused access: enter a new invitation code".into()),
+        401 => Err(REFUSED.into()),
         s => Err(format!("{what} failed for {} ({s})", path.display())),
     }
 }

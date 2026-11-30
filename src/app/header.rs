@@ -234,9 +234,10 @@ impl Notefy {
                             share = true;
                             ui.close();
                         }
-                        if ui
-                            .button(format!("{}  Invitation code…", icon::KEY))
-                            .clicked()
+                        if self.cloud.is_none()
+                            && ui
+                                .button(format!("{}  Invitation code…", icon::KEY))
+                                .clicked()
                         {
                             invite = true;
                             ui.close();

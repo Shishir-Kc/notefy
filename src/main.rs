@@ -12,6 +12,7 @@ mod math;
 mod math_ref;
 mod semantic;
 mod theme;
+mod update;
 mod vault;
 
 use app::Notefy;

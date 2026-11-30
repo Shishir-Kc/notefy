@@ -21,9 +21,17 @@
 		if (-not $line -or ($line -split ' ')[0] -ne $hash) { throw 'The download is damaged (checksum mismatch), try again.' }
 		Expand-Archive "$tmp\$archive" "$tmp\out"
 
-		if (Get-Process notefy -ErrorAction SilentlyContinue) { throw 'Close Notefy first, then run this again.' }
 		New-Item -ItemType Directory $dir -Force | Out-Null
-		Copy-Item "$tmp\out\*" $dir -Force
+		Remove-Item "$dir\*.old" -Force -ErrorAction SilentlyContinue
+		Copy-Item "$tmp\out\logo.ico" $dir -Force
+		Copy-Item "$tmp\out\notefy.exe" "$dir\notefy.new" -Force
+		# a running exe can't be overwritten, but it can be renamed
+		$old = "$dir\$([Guid]::NewGuid()).old"
+		if (Test-Path "$dir\notefy.exe") { Move-Item "$dir\notefy.exe" $old }
+		try { Move-Item "$dir\notefy.new" "$dir\notefy.exe" } catch {
+			if (Test-Path $old) { Move-Item $old "$dir\notefy.exe" }
+			throw
+		}
 
 		$menu = [Environment]::GetFolderPath('Programs')
 		$link = (New-Object -ComObject WScript.Shell).CreateShortcut("$menu\Notefy.lnk")

@@ -93,6 +93,9 @@ impl Notefy {
                         d.busy = false;
                         d.links.get_or_insert_default();
                     }
+                    if e == cloud::REFUSED {
+                        self.cloud = None; // brings the invitation code UI back
+                    }
                     self.flash(e);
                 }
             }
