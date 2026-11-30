@@ -47,8 +47,8 @@ Keep that pattern: new UI piece → new file in `src/app/`, methods on `Notefy`.
 - **`live::layout` must reproduce the source text exactly** (`job.text == src`). Hidden
   markdown markers are drawn tiny/transparent, never removed, otherwise cursor positions
   drift. The `layout_preserves_text` test guards this; extend it when adding syntax.
-- **Reveal rules:** most markers show on the cursor's line (`reveal`); links show raw only
-  when the cursor/selection touches them (`cursor`, bytes). Clicking a collapsed link opens
+- **Reveal rules:** line markers (`#`, `>`, …) show on the cursor's line (`reveal`); inline ones
+  (bold, code, links, math…) only when the cursor/selection touches them (`cursor`, bytes). Clicking a collapsed link opens
   it; clicking one the cursor is already in just edits it (`editor()` click handler).
   Reading mode (`Tab::reading`) disables both reveals and hands the `TextEdit` a `&str`
   (read-only buffer), so clicks still give a cursor for link hit-testing.

@@ -1,7 +1,7 @@
 //! Obsidian-style "live preview": the editor shows the raw Markdown source, but
 //! styled in place (big headings, bold, italic, code, links…). Syntax markers
-//! (`#`, `**`, `[[`, …) are hidden everywhere except on the line(s) the cursor
-//! is on, so you can still edit them.
+//! (`#`, `**`, `[[`, …) are hidden except where the cursor is: line markers on the cursor's
+//! line, inline ones at the cursor, so you can still edit them.
 
 use crate::math::{Formula, Math};
 use eframe::egui::{
@@ -311,8 +311,8 @@ pub fn highlight(job: &mut LayoutJob, hits: &[Range<usize>], bg: Color32) {
     }
 }
 
-/// Build the styled layout for `src`. Lines in `reveal` show their markdown markers;
-/// links only show theirs when the cursor/selection (`cursor`, byte range) touches them.
+/// Build the styled layout for `src`. Lines in `reveal` show their line markers (`#`, `>`, …);
+/// inline ones (bold, code, links, math…) only show theirs when the cursor/selection (`cursor`, byte range) touches them.
 pub fn layout(
     src: &str,
     reveal: Option<RangeInclusive<usize>>,
@@ -710,9 +710,14 @@ impl Writer<'_> {
                         background: th.code_bg,
                         ..f.clone()
                     };
+                    let line_show = {
+                        let near = self.cursor_near(rest, end + 2);
+                        std::mem::replace(&mut self.show, near)
+                    };
                     self.marker("`", &code);
                     self.push(&rest[1..=end], code.clone());
                     self.marker("`", &code);
+                    self.show = line_show;
                     handled = Some(end + 2);
                 }
             } else if rest.starts_with('$') {
@@ -819,10 +824,17 @@ impl Writer<'_> {
                             ..f.clone()
                         },
                     };
+                    let len = m.len() * 2 + end;
+                    // raw `**bold**` only while the cursor is at it
+                    let line_show = {
+                        let near = self.cursor_near(rest, len);
+                        std::mem::replace(&mut self.show, near)
+                    };
                     self.marker(m, f);
                     self.inline(&after[..end], &inner_f);
                     self.marker(m, f);
-                    handled = Some(m.len() * 2 + end);
+                    self.show = line_show;
+                    handled = Some(len);
                     break;
                 }
             }
@@ -1084,12 +1096,20 @@ mod tests {
             .filter(|s| s.format.color == Color32::TRANSPARENT)
             .count();
         assert_eq!(hidden, 2);
-        let job = layout("**bold**", Some(0..=0), None, &th(), 500.0);
-        assert!(
-            job.sections
+        let hidden = |cursor: usize| {
+            let src = "a **bold** ~~s~~ `c` long paragraph";
+            layout(src, Some(0..=0), Some(cursor..cursor), &th(), 500.0)
+                .sections
                 .iter()
-                .all(|s| s.format.color != Color32::TRANSPARENT)
-        );
+                .filter(|s| s.format.color == Color32::TRANSPARENT)
+                .count()
+        };
+        // only the span the cursor touches shows its markers, not the whole line
+        for touching in [2, 5, 10, 11, 14, 17, 20] {
+            assert_eq!(hidden(touching), 4, "{touching}");
+        }
+        assert_eq!(hidden(0), 6);
+        assert_eq!(hidden(30), 6);
     }
 
     #[test]
