@@ -5,12 +5,19 @@ import { bucket, cleanPath, encodePath, sameSecret } from "./b2.ts";
 
 /** One share link of `user`'s vault. `path` "" = the whole vault; `code` "" = anyone with the link can open it;
  *  `expires` = unix seconds when the link stops working, 0 = never. */
-type Share = { user: string; vault: string; path: string; edit: boolean; code: string; expires: number };
+export type Share = { user: string; vault: string; path: string; edit: boolean; code: string; expires: number };
 
 /** True once a link's expiry time has passed (KV deletes it too, but only eventually). */
-const expired = (s: Share) => !!s.expires && s.expires * 1000 <= Date.now();
+export const expired = (s: Share) => !!s.expires && s.expires * 1000 <= Date.now();
+
+/** True if the link shows this file: a file share only its own; hidden files (.notefy/...) never. */
+export const exposed = (s: Share, rel: string) =>
+	cleanPath(rel) !== null && !rel.split("/").some((p) => p.startsWith(".")) && (!s.path || rel === s.path);
 
 const kvKey = (id: string) => `share:${id}`;
+
+export const findShare = async (env: Env, id: string) => (id ? (await env.SHARES.getWithMetadata<Share>(kvKey(id))).metadata : null);
+
 export const ID_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"; // 64: no modulo bias
 const CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 32, no look-alikes (0/O, 1/I)
 
@@ -75,7 +82,7 @@ export async function viewer(request: Request, env: Env, url: URL): Promise<Resp
 	} catch {
 		return notFound();
 	}
-	const share = id ? (await env.SHARES.getWithMetadata<Share>(kvKey(id))).metadata : null;
+	const share = await findShare(env, id);
 	if (!share) return page(404, "Link not found", "", "", `<p class="muted">This share link doesn't exist or was turned off.</p>`);
 	if (expired(share)) return page(410, "Link expired", "", "", `<p class="muted">This share link has expired.</p>`);
 	if (Number(request.headers.get("content-length")) > 5_000_000) return new Response("too large", { status: 413 });
@@ -94,9 +101,7 @@ export async function viewer(request: Request, env: Env, url: URL): Promise<Resp
 		if (!(await sameSecret(have, proof))) return unlock(false);
 	}
 
-	// a file share only ever exposes that file; hidden files (.notefy/...) are never served
-	if (rel !== "" && (!cleanPath(rel) || rel.split("/").some((s) => s.startsWith(".")))) return notFound();
-	if (share.path && rel !== "" && rel !== share.path) return notFound();
+	if (rel !== "" && !exposed(share, rel)) return notFound();
 	const file = share.path || rel; // "" = the vault's start page
 	const root = `${share.user}/${share.vault}/`;
 	const key = root + file;

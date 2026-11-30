@@ -9,9 +9,13 @@
 //!   DELETE /files/<vault>/<path>   delete
 //!   GET    /files/<vault>/<dir>/   JSON array of every key under that folder (recursive)
 //!   POST /shares, GET /shares?vault=, DELETE /shares/<id>   manage share links
+//!   GET /shares/<id>/files/, GET /shares/<id>/files/<path>, POST /shares/<id>/review/<path>   someone else's
+//!   share link: download it, send an edit for review (`x-code` = its access code; see download.ts)
+//!   GET /shares/reviews?vault=, DELETE /shares/reviews/<id>   edits waiting for this user
 //! Public: GET/POST /s/<id>/...     the share viewer
 import { authorize, invite } from "./auth.ts";
 import { bucket, toKey } from "./b2.ts";
+import { downloads } from "./download.ts";
 import { shares, viewer } from "./share.ts";
 
 /** Logs a B2 error and passes its status (and XML error body) back to the client. */
@@ -66,6 +70,8 @@ export default {
 			if (url.pathname === "/invite") return await invite(request, env, url);
 			const user = await authorize(request, env.DB);
 			if (!user) return new Response("unauthorized", { status: 401 });
+			const r = url.pathname.startsWith("/shares/") ? await downloads(request, env, user, url) : null;
+			if (r) return r;
 			if (url.pathname === "/shares" || url.pathname.startsWith("/shares/")) return await shares(request, env, user, url);
 			return await files(request, env, user, url.pathname);
 		} catch (e) {
