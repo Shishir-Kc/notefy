@@ -47,6 +47,8 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Alt+← / Alt+→", "Back / forward"),
             ("Middle-click a tab", "Close it"),
             ("Ctrl+scroll over a PDF", "Zoom it"),
+            ("Right-drag a PDF", "Move it"),
+            ("Drag over a PDF, Ctrl+C", "Select and copy its text"),
             ("Ctrl+click or middle-click a note", "Open it in a new tab"),
         ],
     ),

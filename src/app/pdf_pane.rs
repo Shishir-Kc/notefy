@@ -1,10 +1,11 @@
-//! PDF pane to the right of the note: pages below each other, zoom (Ctrl+scroll), close.
+//! PDF pane to the right of the note: pages below each other, zoom (Ctrl+scroll), right-drag
+//! moves them, left-drag selects text to copy.
 
 use super::widgets::{ICON_BTN, icon_button, truncated};
 use super::*;
 use crate::{
     icon,
-    pdf::{self, Doc, Event},
+    pdf::{self, Char, Doc, Event, Job},
 };
 use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Vec2, pos2, vec2};
 
@@ -12,6 +13,9 @@ use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Vec2, pos2, ve
 const GAP: f32 = 12.0;
 /// Most pixels a page is drawn with, to bound memory; beyond it, it is stretched.
 const MAX_PIXELS: f32 = 16e6;
+
+/// A place in the text: page and character.
+type Place = (usize, usize);
 
 /// The open PDF.
 pub(crate) struct PdfPane {
@@ -28,6 +32,12 @@ pub(crate) struct PdfPane {
     pages: HashMap<usize, (f32, Option<egui::TextureHandle>)>,
     /// A page is being drawn.
     waiting: bool,
+    /// Text of the pages near the view and the selected ones.
+    texts: HashMap<usize, Vec<Char>>,
+    /// Where the text selection began and where it is now.
+    selection: Option<(Place, Place)>,
+    /// Ctrl+C was pressed: copy once the text of all selected pages is there.
+    copy: bool,
 }
 
 impl Notefy {
@@ -43,6 +53,9 @@ impl Notefy {
             offset: Vec2::ZERO,
             pages: HashMap::new(),
             waiting: false,
+            texts: HashMap::new(),
+            selection: None,
+            copy: false,
         });
     }
 
@@ -89,8 +102,16 @@ impl PdfPane {
         loop {
             match self.doc.rx.try_recv() {
                 Ok(Event::Opened(r)) => self.sizes = Some(r),
-                Ok(Event::Page { page, scale, image }) => {
+                Ok(Event::Page {
+                    page,
+                    scale,
+                    image,
+                    text,
+                }) => {
                     self.waiting = false;
+                    if let Some(t) = text {
+                        self.texts.insert(page, t);
+                    }
                     let tex =
                         image.map(|i| ctx.load_texture("pdf", i, egui::TextureOptions::LINEAR));
                     self.pages.insert(page, (scale, tex));
@@ -102,6 +123,106 @@ impl PdfPane {
                     return;
                 }
             }
+        }
+    }
+
+    /// The selected characters of `page`.
+    fn selected(&self, page: usize) -> std::ops::Range<usize> {
+        let Some((a, b)) = self.selection else {
+            return 0..0;
+        };
+        let (from, to) = (a.min(b), a.max(b));
+        let n = self.texts.get(&page).map_or(0, Vec::len);
+        match page {
+            p if p < from.0 || p > to.0 => 0..0,
+            p => {
+                let start = if p == from.0 { from.1 } else { 0 };
+                let end = if p == to.0 { to.1 } else { n };
+                start.min(n)..end.min(n)
+            }
+        }
+    }
+
+    /// The pages the selection is on.
+    fn selected_pages(&self) -> std::ops::Range<usize> {
+        self.selection
+            .map_or(0..0, |(a, b)| a.0.min(b.0)..a.0.max(b.0) + 1)
+    }
+
+    /// Right-drag moves the pages, left-drag selects. `pages`: where they are, from `origin`.
+    fn mouse(&mut self, ui: &egui::Ui, r: &egui::Response, pages: &[Rect], scale: f32) {
+        use egui::PointerButton as B;
+        if r.dragged_by(B::Secondary) || (r.dragged() && ui.input(|i| i.any_touches())) {
+            ui.scroll_with_delta_animation(r.drag_delta(), egui::style::ScrollAnimation::none());
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            return;
+        }
+        let place = |pos: egui::Pos2| -> Option<Place> {
+            let pos = pos - r.rect.min.to_vec2();
+            // between two pages: the upper one
+            let i = pages
+                .partition_point(|at| at.top() <= pos.y)
+                .saturating_sub(1);
+            let at = (pos - pages.get(i)?.min) / scale;
+            Some((i, pdf::caret_at(self.texts.get(&i)?, at.to_pos2())?))
+        };
+        if r.clicked_by(B::Primary) {
+            self.selection = None;
+        } else if r.drag_started_by(B::Primary) {
+            let start = ui.input(|i| i.pointer.press_origin()).and_then(place);
+            self.selection = start.map(|s| (s, s));
+        } else if r.dragged_by(B::Primary)
+            && let Some((start, _)) = self.selection
+            && let Some(end) = r.interact_pointer_pos().and_then(place)
+        {
+            self.selection = Some((start, end));
+        }
+        if let Some(pos) = r.hover_pos() {
+            let pos = pos - r.rect.min.to_vec2();
+            if pages.iter().any(|at| at.contains(pos)) {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+            }
+        }
+    }
+
+    /// Ctrl+C copies the selection; using anything else ends it, so Ctrl+C is the note's again.
+    fn keys(&mut self, ui: &egui::Ui, view: Rect) {
+        let ctx = ui.ctx();
+        if self.selection.is_none_or(|(a, b)| a == b) {
+            return;
+        }
+        let modal = ctx.memory(|m| m.top_modal_layer().is_some());
+        let left = ctx.input(|i| {
+            let outside = i.pointer.any_pressed()
+                && i.pointer.interact_pos().is_some_and(|p| !view.contains(p));
+            let typed = i.events.iter().any(|e| {
+                use egui::Event as E;
+                matches!(e, E::Text(_) | E::Paste(_) | E::Cut)
+                    || matches!(e, E::Key { key, pressed: true, .. } if matches!(
+                        key,
+                        Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown
+                            | Key::Home | Key::End | Key::A | Key::Escape | Key::Backspace
+                    ))
+            });
+            outside || typed
+        });
+        if modal || left {
+            self.selection = None;
+            self.copy = false;
+            return;
+        }
+        // taken before the note sees it
+        self.copy |= ctx.input_mut(|i| {
+            let n = i.events.len();
+            i.events.retain(|e| !matches!(e, egui::Event::Copy));
+            i.events.len() < n
+        });
+        if self.copy && self.selected_pages().all(|p| self.texts.contains_key(&p)) {
+            self.copy = false;
+            let parts = self
+                .selected_pages()
+                .map(|p| pdf::text_of(&self.texts[&p], self.selected(p)));
+            ctx.copy_text(parts.collect::<Vec<_>>().join("\n"));
         }
     }
 
@@ -136,6 +257,7 @@ impl PdfPane {
         if ui.rect_contains_pointer(view) {
             self.zoom = (self.zoom * ui.input(|i| i.zoom_delta())).clamp(0.25, 8.0);
         }
+        self.keys(ui, view);
         let widest = sizes.iter().fold(1.0_f32, |w, s| w.max(s.x));
         let fit = ((view.width() - 2.0 * GAP) / widest).max(0.01);
         let scale = fit * self.zoom;
@@ -153,16 +275,31 @@ impl PdfPane {
 
         let (ppp, max_side) = ui.input(|i| (i.pixels_per_point(), i.max_texture_side as f32));
         let mut wanted = None;
+        let mut skipped = None;
         let out = area.show_viewport(ui, |ui, shown| {
-            let (rect, _) = ui.allocate_exact_size(content, egui::Sense::hover());
+            let (rect, resp) = ui.allocate_exact_size(content, egui::Sense::click_and_drag());
             let mut y = GAP;
-            for (i, s) in sizes.iter().enumerate() {
+            let places = sizes.iter().map(|s| {
                 let size = *s * scale;
                 let at = Rect::from_min_size(pos2((content.x - size.x) / 2.0, y), size);
                 y += size.y + GAP;
+                at
+            });
+            let places: Vec<Rect> = places.collect();
+            self.mouse(ui, &resp, &places, scale);
+            let chosen = self.selected_pages();
+            for (i, (s, at)) in sizes.iter().zip(places).enumerate() {
+                let known = self.texts.contains_key(&i);
+                // a page scrolled over too fast while selecting
+                if chosen.contains(&i) && !known {
+                    skipped = Some(i);
+                }
                 // pages more than a screen away are dropped and drawn again when they come back
                 if !at.intersects(shown.expand(shown.height())) {
                     self.pages.remove(&i);
+                    if !chosen.contains(&i) {
+                        self.texts.remove(&i);
+                    }
                     continue;
                 }
                 if !at.intersects(shown) {
@@ -187,6 +324,16 @@ impl PdfPane {
                     }
                     None => {}
                 }
+                if let Some(t) = self.texts.get(&i) {
+                    for l in pdf::lines_of(t, self.selected(i)) {
+                        let l = Rect::from_min_max(l.min * scale, l.max * scale);
+                        ui.painter().rect_filled(
+                            l.translate(r.min.to_vec2()),
+                            0.0,
+                            Color32::from_rgba_unmultiplied(60, 130, 240, 90),
+                        );
+                    }
+                }
                 let px = (scale * ppp)
                     .min(max_side / s.x.max(s.y))
                     .min((MAX_PIXELS / (s.x * s.y)).sqrt());
@@ -195,10 +342,20 @@ impl PdfPane {
                     .get(&i)
                     .is_some_and(|(have, _)| (have / px - 1.0).abs() < 0.01);
                 if !sharp {
-                    wanted.get_or_insert((i, px));
+                    wanted.get_or_insert(Job {
+                        page: i,
+                        scale: px,
+                        text: !known,
+                    });
                 }
             }
         });
+        // only its text matters: drawn as small as it gets
+        let wanted = wanted.or(skipped.map(|page| Job {
+            page,
+            scale: 1.0 / sizes[page].min_elem(),
+            text: true,
+        }));
         self.offset = out.state.clamped_offset();
         // one at a time, so a quick scroll doesn't queue pages that are gone by then
         if let (false, Some(job)) = (self.waiting, wanted) {
