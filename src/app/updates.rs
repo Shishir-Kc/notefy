@@ -13,20 +13,6 @@ use std::sync::mpsc::Sender;
 
 /// How often to look for a newer release.
 const CHECK: Duration = Duration::from_secs(60);
-/// Seconds each tip is shown.
-const TIP_SECS: f64 = 7.0;
-const TIPS: &[&str] = &[
-    "Type [[ to link another note. Clicking a link to a missing note creates it.",
-    "Ctrl+Space searches every note, also by meaning, and your PDFs by name.",
-    "Ctrl+P shows or hides your PDFs beside the note.",
-    "Drag over a PDF and press Ctrl+C to copy its text. Right-drag moves the page.",
-    "Alt+1 to Alt+9 jump between tabs: the PDFs' when the mouse is over them.",
-    "Drag a note from the file list onto + to open it in a new tab.",
-    "Ctrl+E switches to reading mode: no markers, nothing changed by accident.",
-    "Write math between $ signs. The ⋯ menu finds the expression you need.",
-    "Ctrl+click a [[link]] to preview the note without opening it.",
-    "The graph button above the file list shows how your notes are linked.",
-];
 
 /// No answer from the window for this long: it isn't even drawn, so nobody sees it.
 const ANSWER: Duration = Duration::from_secs(2);
@@ -244,23 +230,6 @@ impl UpdateDialog {
                     "Your notes are not affected. Notefy asks again at the next start.",
                 ));
             }
-        }
-        if matches!(self.stage, Stage::Ask) {
-            ui.add_space(8.0);
-            ui.separator();
-            ui.add_space(6.0);
-            let time = ui.input(|i| i.time);
-            let tip = TIPS[(time / TIP_SECS) as usize % TIPS.len()];
-            ui.label(muted("TIP").size(11.5));
-            // room for three lines, so the card doesn't change size
-            let size = egui::vec2(ui.available_width(), 54.0);
-            ui.allocate_ui(size, |ui| {
-                ui.set_min_size(size);
-                ui.label(RichText::new(tip).size(13.0));
-            });
-            let next = TIP_SECS - time % TIP_SECS;
-            ui.ctx()
-                .request_repaint_after(Duration::from_secs_f64(next.max(0.05)));
         }
         if matches!(self.stage, Stage::Running { .. } | Stage::Done) {
             return (start, close);
