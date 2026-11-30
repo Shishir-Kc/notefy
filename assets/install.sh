@@ -5,7 +5,7 @@
 set -eu
 
 SITE=https://notefy.shishirkhatri.com.np
-# where the release files are (override for testing)
+# where the release files are: an address or a folder (Notefy's own update uses one)
 FILES=${NOTEFY_FILES:-https://github.com/Shishir-Kc/notefy/releases/latest/download}
 ARCHIVE=notefy-linux-x86_64.tar.gz
 
@@ -15,7 +15,9 @@ fail() {
 }
 
 fetch() { # url file
-	if command -v curl >/dev/null; then
+	if [ -f "$1" ]; then
+		cp "$1" "$2"
+	elif command -v curl >/dev/null; then
 		curl -fsSL --retry 2 -o "$2" "$1"
 	elif command -v wget >/dev/null; then
 		wget -qO "$2" "$1"

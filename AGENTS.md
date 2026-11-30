@@ -38,7 +38,8 @@ cargo clippy           # keep it warning-free
 | `src/vault.rs` | Disk side: `scan_dir` (tree + note list), `watch` (files changed from outside), `move_path`, `search_notes`. No UI. |
 | `src/cloud.rs` | Worker thread talking to `backend/`: uploads on save/rename/move/delete, pulls web edits on open, share-link API. Off until `redeem` swaps an invitation code for `~/.config/notefy/cloud` (token + API addresses, 0600). No UI. |
 | `src/pdf.rs` | Opens a PDF, draws its pages and reads their text (hayro) on a worker thread. No UI. |
-| `src/update.rs` | Auto-update at launch (installed copies only): runs the bundled install script for a newer release. The tag must match the version in `Cargo.toml`. No UI. |
+| `src/app/updates.rs` | Update popup: now / later, progress, tips. `NOTEFY_UPDATE_DEMO=1` shows it in any build (downloads for real, installs nothing). |
+| `src/update.rs` | Auto-update (installed copies only): finds and downloads a newer release, runs the bundled install script on it. The tag must match the version in `Cargo.toml`. No UI. |
 | `src/semantic.rs` | Meaning-based search: EmbeddingGemma (via `fastembed`) on a worker thread, index saved to `<vault>/.notefy/embeddings.bin`. No UI. |
 | `src/theme.rs` | Palette (`DARK`: `bg` page, `panel` sidebar/tab strip, `surface` hover), egui style, bundled fonts, `icon::*` (Codicons from the Nerd Font). |
 | `backend/` | Cloudflare Worker (TypeScript): invitation codes and per-user tokens in D1, hashes only (`auth.ts`); vault files in Backblaze B2 at `<user>/<vault>/<path>` (`b2.ts`), B2 keys never leave the Worker, share links in KV + the public viewer, server-rendered with no scripts (`share.ts`); routes in the `index.ts` header. `npm test`, `npm run check`, `npm run deploy`, `notefy-invite` = `npm run invite` (make codes). |

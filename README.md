@@ -19,7 +19,7 @@ Windows (PowerShell):
 irm https://notefy.shishirkhatri.com.np/install.ps1 | iex
 ```
 
-Notefy updates itself at launch; the new version runs from the next start.
+When there is a new version, Notefy asks at launch whether to update now or later; it runs from the next start.
 
 ## Run from source
 

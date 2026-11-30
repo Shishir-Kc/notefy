@@ -5,7 +5,7 @@
 	$ProgressPreference = 'SilentlyContinue' # the progress bar makes downloads very slow
 	[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
-	# where the release files are (override for testing)
+	# where the release files are: an address or a folder (Notefy's own update uses one)
 	$files = if ($env:NOTEFY_FILES) { $env:NOTEFY_FILES } else { 'https://github.com/Shishir-Kc/notefy/releases/latest/download' }
 	$archive = 'notefy-windows-x86_64.zip'
 	if (-not [Environment]::Is64BitOperatingSystem) { throw 'Notefy needs 64-bit Windows.' }
@@ -14,8 +14,10 @@
 	New-Item -ItemType Directory $tmp | Out-Null
 	try {
 		Write-Host 'Downloading Notefy...'
-		Invoke-WebRequest "$files/$archive" -OutFile "$tmp\$archive" -UseBasicParsing
-		Invoke-WebRequest "$files/SHA256SUMS" -OutFile "$tmp\SHA256SUMS" -UseBasicParsing
+		foreach ($name in $archive, 'SHA256SUMS') {
+			if (Test-Path -LiteralPath $files -PathType Container) { Copy-Item -LiteralPath (Join-Path $files $name) "$tmp\$name" }
+			else { Invoke-WebRequest "$files/$name" -OutFile "$tmp\$name" -UseBasicParsing }
+		}
 		$line = Get-Content "$tmp\SHA256SUMS" | Where-Object { $_ -like "* $archive" }
 		$hash = (Get-FileHash "$tmp\$archive" -Algorithm SHA256).Hash
 		if (-not $line -or ($line -split ' ')[0] -ne $hash) { throw 'The download is damaged (checksum mismatch), try again.' }
