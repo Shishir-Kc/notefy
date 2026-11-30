@@ -9,9 +9,10 @@ permissions:
 jobs:
   build:
     strategy:
+      fail-fast: false
       matrix:
         include:
-          - os: ubuntu-22.04 # old on purpose: the build runs on this glibc and newer
+          - os: ubuntu-24.04 # the oldest that works: ONNX Runtime needs glibc 2.38; the build runs on 2.39 and newer
             file: notefy-linux-x86_64.tar.gz
           - os: windows-latest
             file: notefy-windows-x86_64.zip
