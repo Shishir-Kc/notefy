@@ -499,24 +499,26 @@ impl Notefy {
         self.last_edit = Instant::now();
     }
 
-    /// Pick an image file and insert a Markdown link to it. Images outside the
-    /// vault are copied into `<vault>/attachments/` first.
-    pub(crate) fn insert_image(&mut self, ctx: &egui::Context) {
+    /// Let the user choose an image for the open note.
+    pub(crate) fn pick_image(&mut self, ctx: &egui::Context) {
         let Some(note) = self.current.clone() else {
             return;
         };
-        let Some(src) = rfd::FileDialog::new()
-            .set_title("Insert image")
-            .add_filter(
-                "Images",
-                &["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp"],
-            )
-            .pick_file()
-        else {
+        let dialog = rfd::FileDialog::new().set_title("Insert image").add_filter(
+            "Images",
+            &["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp"],
+        );
+        self.pick(ctx, Pick::Image(note), || dialog.pick_file());
+    }
+
+    /// Insert a Markdown link to the image `src`. Images outside the vault are copied
+    /// into `<vault>/attachments/` first.
+    pub(crate) fn insert_image(&mut self, ctx: &egui::Context, src: &Path) {
+        let Some(note) = self.current.clone() else {
             return;
         };
         let target = if src.starts_with(&self.vault) {
-            src.clone()
+            src.to_path_buf()
         } else {
             let dir = self.vault.join("attachments");
             let stem = src
@@ -534,7 +536,7 @@ impl Notefy {
                 dest = dir.join(format!("{stem} {i}.{ext}"));
                 i += 1;
             }
-            if let Err(e) = fs::create_dir_all(&dir).and_then(|_| fs::copy(&src, &dest)) {
+            if let Err(e) = fs::create_dir_all(&dir).and_then(|_| fs::copy(src, &dest)) {
                 self.status = format!("Image copy failed: {e}");
                 return;
             }

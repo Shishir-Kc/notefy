@@ -23,6 +23,7 @@ use std::{
     collections::HashSet,
     fs,
     path::{Path, PathBuf},
+    sync::mpsc::{Receiver, TryRecvError, channel},
     time::{Duration, Instant},
 };
 
@@ -59,6 +60,8 @@ pub(crate) struct Notefy {
     /// File tree sorted Z→A instead of A→Z.
     sort_desc: bool,
     bookmarks: Vec<PathBuf>,
+    /// Open file picker: what it is for, and where its answer (`None` = cancelled) arrives.
+    picking: Option<(Pick, Receiver<Option<PathBuf>>)>,
     /// Name typed in the "New folder" dialog (`Some` = dialog open).
     new_folder: Option<String>,
     /// File waiting for the "are you sure?" popup.
@@ -101,6 +104,13 @@ struct Tab {
     fwd: Vec<PathBuf>,
     /// Reading mode: the note can't be edited; a click on any link follows it.
     reading: bool,
+}
+
+/// What an open file picker is choosing.
+enum Pick {
+    Vault,
+    /// An image for this note.
+    Image(PathBuf),
 }
 
 /// What the sidebar lists.
@@ -173,6 +183,7 @@ impl Notefy {
             side_view: SideView::Files,
             sort_desc: false,
             bookmarks: load_paths("bookmarks"),
+            picking: None,
             new_folder: None,
             pending_delete: None,
             pending_link: None,
@@ -222,15 +233,59 @@ impl Notefy {
         self.status_at = Instant::now();
     }
 
-    /// Let the user choose a new root folder, then rescan it.
-    pub(crate) fn pick_vault(&mut self) {
-        let Some(dir) = rfd::FileDialog::new()
-            .set_title("Choose notes folder")
-            .set_directory(&self.vault)
-            .pick_folder()
-        else {
+    /// Show a file picker on its own thread: on the UI thread it would freeze the window, and
+    /// the desktop then reports Notefy as not responding. `picked` handles the answer.
+    fn pick(
+        &mut self,
+        ctx: &egui::Context,
+        what: Pick,
+        show: impl FnOnce() -> Option<PathBuf> + Send + 'static,
+    ) {
+        if self.picking.is_some() {
+            self.flash("A file picker is already open");
             return;
+        }
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(show());
+            ctx.request_repaint();
+        });
+        self.picking = Some((what, rx));
+    }
+
+    /// Apply the file picker's answer once it arrives.
+    fn picked(&mut self, ctx: &egui::Context) {
+        let Some((_, rx)) = &self.picking else { return };
+        let answer = match rx.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            // the thread died: same as cancelled
+            Err(TryRecvError::Disconnected) => None,
+            Ok(a) => a,
         };
+        match (self.picking.take(), answer) {
+            (Some((Pick::Vault, _)), Some(dir)) => self.open_vault(dir),
+            (Some((Pick::Image(note), _)), Some(src)) => {
+                if self.current.as_ref() == Some(&note) {
+                    self.insert_image(ctx, &src);
+                } else {
+                    self.flash("Image not inserted: another note is open now");
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Let the user choose a new root folder.
+    pub(crate) fn pick_vault(&mut self, ctx: &egui::Context) {
+        let dialog = rfd::FileDialog::new()
+            .set_title("Choose notes folder")
+            .set_directory(&self.vault);
+        self.pick(ctx, Pick::Vault, || dialog.pick_folder());
+    }
+
+    /// Switch to the root folder `dir` and scan it.
+    fn open_vault(&mut self, dir: PathBuf) {
         self.commit_title();
         self.save();
         self.vault = dir;
@@ -539,6 +594,11 @@ impl Notefy {
         }
         map(&mut self.bookmarks);
         self.current = self.current.as_deref().and_then(&f);
+        if let Some((Pick::Image(note), _)) = &mut self.picking
+            && let Some(p) = f(note)
+        {
+            *note = p;
+        }
         save_paths("bookmarks", &self.bookmarks);
     }
 
@@ -737,6 +797,7 @@ impl eframe::App for Notefy {
         let p = self.pal();
         self.shortcuts(&ctx);
         self.cloud_events(&ctx);
+        self.picked(&ctx);
 
         // load the model only once the window is up (a search before that starts it anyway)
         if let Some(at) = self.index_at {

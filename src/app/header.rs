@@ -268,7 +268,7 @@ impl Notefy {
             self.insert_at_cursor(&ctx, &table_markdown(rows, cols), true);
         }
         if pick_image {
-            self.insert_image(&ctx);
+            self.pick_image(&ctx);
         }
         if share {
             self.open_share();

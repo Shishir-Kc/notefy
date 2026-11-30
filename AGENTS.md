@@ -55,6 +55,8 @@ Keep that pattern: new UI piece → new file in `src/app/`, methods on `Notefy`.
 - **Popups/modals (`egui::Area`, `Modal`) lay out inside last frame's size**, so a
   `ScrollArea` in one never grows when its content does. Give it an explicit height from
   the content (`max_height(h).min_scrolled_height(h)`), like `search_popup` does.
+- **Never block the UI thread** (file pickers, network): the desktop reports the app as not
+  responding. Pickers go through `pick`/`picked`.
 - **Never mutate `self` while a borrow from a UI closure is live** — collect the action
   (e.g. `pending_link`, `chosen`, `to_open`) and apply it after the closure.
 - **Tabs:** `tabs` is never empty and `current == tabs[active].path`. Only `load()` changes

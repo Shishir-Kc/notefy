@@ -92,7 +92,7 @@ impl Notefy {
                         .on_hover_text(tip)
                         .clicked()
                     {
-                        self.pick_vault();
+                        self.pick_vault(ui.ctx());
                     }
                 });
             });
