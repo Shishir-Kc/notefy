@@ -120,6 +120,8 @@ pub(crate) struct Notefy {
     /// PDFs in the tabs to the right of the note (empty = pane closed) and the one shown.
     pdfs: Vec<pdf_pane::PdfPane>,
     pdf_at: usize,
+    /// The last PDF, just closed: still seen while the pane slides shut.
+    pdf_leaving: Option<pdf_pane::PdfPane>,
     /// The PDF pane is hidden, its tabs stay open.
     pdf_hidden: bool,
     /// The mouse is at the PDFs and the user isn't typing: Alt+number switches their tabs.
@@ -255,6 +257,7 @@ impl Notefy {
             source: None,
             pdfs: vec![],
             pdf_at: 0,
+            pdf_leaving: None,
             pdf_hidden: false,
             pdf_focus: false,
             updating: None,
@@ -363,6 +366,7 @@ impl Notefy {
         self.active = 0;
         self.current = None;
         self.pdfs.clear();
+        self.pdf_leaving = None;
         self.buffer.clear();
         self.dirty = false;
         self.refresh();

@@ -93,7 +93,10 @@ impl Notefy {
     }
 
     fn close_pdf(&mut self, i: usize) {
-        self.pdfs.remove(i);
+        let closed = self.pdfs.remove(i);
+        if self.pdfs.is_empty() && !self.pdf_hidden {
+            self.pdf_leaving = Some(closed);
+        }
         if i < self.pdf_at || self.pdf_at == self.pdfs.len() {
             self.pdf_at = self.pdf_at.saturating_sub(1);
         }
@@ -123,26 +126,29 @@ impl Notefy {
     pub(crate) fn pdf_pane(&mut self, ui: &mut egui::Ui) {
         let room = ui.available_width();
         // too narrow for both (sidebar open in a small window): back when there is room
-        if room < 360.0 || self.pdfs.is_empty() || self.pdf_hidden {
-            self.pdf_focus = false;
-            return;
-        }
+        let show = room >= 360.0 && !self.pdfs.is_empty() && !self.pdf_hidden;
         let p = self.pal();
+        if !self.pdfs.is_empty() {
+            self.pdf_leaving = None;
+        }
         let titles: Vec<String> = self
             .pdfs
             .iter()
+            .chain(&self.pdf_leaving)
             .map(|d| {
                 let name = d.path.file_stem().unwrap_or_default();
                 name.to_string_lossy().into_owned()
             })
             .collect();
         let (mut click, mut add) = (None, false);
+        let mut open = show;
         let pane = egui::Panel::right("pdf-pane")
             .resizable(true)
             .default_size(room * 0.5)
-            .size_range(180.0..=(room - 180.0))
+            .size_range(180.0..=(room - 180.0).max(180.0))
+            .drag_to_open(false) // its handle would lie on the note's scroll bar
             .frame(egui::Frame::new().fill(p.bg))
-            .show(ui, |ui| {
+            .show_collapsible(ui, &mut open, |ui| {
                 egui::Panel::top("pdf-tabs")
                     .exact_size(40.0)
                     .show_separator_line(false)
@@ -164,8 +170,23 @@ impl Notefy {
                         add = icon_button_at(ui, plus, icon::ADD, "Open another PDF", false)
                             .clicked();
                     });
-                self.pdfs[self.pdf_at].show(ui, p);
+                let shown = self.pdfs.get_mut(self.pdf_at);
+                if let Some(d) = shown.or(self.pdf_leaving.as_mut()) {
+                    d.show(ui, p);
+                }
             });
+        // dragged shut
+        self.pdf_hidden |= show && !open;
+        let Some(pane) = pane else {
+            self.pdf_leaving = None;
+            self.pdf_focus = false;
+            return;
+        };
+        // sliding away: nothing there can be meant any more
+        if !show {
+            self.pdf_focus = false;
+            return;
+        }
         let rect = pane.response.rect;
         if ui.memory(|m| m.top_modal_layer().is_none()) {
             // where the mouse is, except while typing: the resting mouse says nothing then
@@ -613,6 +634,65 @@ mod tests {
         run(&mut app, vec![]);
         run(&mut app, alt(Key::Num1, "1"));
         assert_eq!((app.active, app.pdf_at), (0, 1));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn slides_open_and_shut() {
+        let root = std::env::temp_dir().join(format!("notefy-slide-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let mut app = Notefy::with_vault(root.clone());
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let mut time = 0.0;
+        // how much room the note has left, frame by frame
+        let mut frames = |app: &mut Notefy| -> Vec<f32> {
+            let mut out = vec![];
+            for _ in 0..30 {
+                time += 1.0 / 60.0;
+                let size = vec2(1400.0, 900.0);
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    time: Some(time),
+                    ..Default::default()
+                };
+                let mut o = ctx.run_ui(input, |ui| {
+                    app.pdf_pane(ui);
+                    out.push(ui.available_width());
+                });
+                o.textures_delta.clear(); // egui panics on unhandled ones
+            }
+            out
+        };
+        let between = |w: &[f32]| {
+            let (lo, hi) = (w[0].min(w[29]) + 20.0, w[0].max(w[29]) - 20.0);
+            w.iter().filter(|x| (lo..hi).contains(*x)).count()
+        };
+        let closed = frames(&mut app);
+        assert_eq!(closed[0], closed[29]);
+        app.open_pdf(&ctx, root.join("a.pdf"));
+        let opening = frames(&mut app);
+        assert!(
+            opening[29] < closed[0] * 0.6 && between(&opening) > 4,
+            "{opening:?}"
+        );
+        app.toggle_pdfs();
+        let hiding = frames(&mut app);
+        assert!(
+            hiding[29] == closed[0] && between(&hiding) > 4,
+            "{hiding:?}"
+        );
+        app.toggle_pdfs();
+        frames(&mut app);
+        app.close_pdf(0); // the last one: seen until it is shut
+        assert!(app.pdf_leaving.is_some());
+        let closing = frames(&mut app);
+        assert!(
+            closing[29] == closed[0] && between(&closing) > 4,
+            "{closing:?}"
+        );
+        assert!(app.pdf_leaving.is_none());
         fs::remove_dir_all(&root).unwrap();
     }
 
