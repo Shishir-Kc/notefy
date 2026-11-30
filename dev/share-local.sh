@@ -23,7 +23,7 @@ if curl -s -o /dev/null "$WORKER/"; then echo "port 8787 is already in use: stop
 CODE=$(cd backend && node invite.mjs --local)
 
 # stop the mock and wrangler (and their children) however the script ends
-trap 'trap - EXIT; kill 0' EXIT INT TERM
+trap 'trap - EXIT INT TERM; kill 0' EXIT INT TERM
 node dev/mock-b2.mjs dev/.local-b2 9000 2>&1 | sed 's/^/[b2] /' &
 # --host: else it answers as the real domain, and Notefy refuses those addresses
 (cd backend && npx wrangler dev --port 8787 --host localhost:8787 --upstream-protocol http --var B2_ENDPOINT:http://127.0.0.1:9000) 2>&1 | sed 's/^/[worker] /' &
