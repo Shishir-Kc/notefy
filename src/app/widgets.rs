@@ -1,5 +1,6 @@
 //! Small shared widgets: Obsidian-style icon buttons and truncated labels.
 
+use crate::icon;
 use crate::theme::DARK;
 use eframe::egui::{
     self, Color32, FontId, Galley,
@@ -124,4 +125,111 @@ pub(crate) fn snippet_text(
 /// `want` px wide, or less when the window is too narrow for a popup that wide plus its margins.
 pub(crate) fn fit_width(ctx: &egui::Context, want: f32) -> f32 {
     want.min(ctx.content_rect().width() - 64.0).max(1.0)
+}
+
+/// Widest a tab gets; tabs shrink (down to `TAB_MIN`) when many are open.
+const TAB_MAX: f32 = 220.0;
+// shortcut: ~10 tabs fit a 400px pane, past that they run off the edge; scroll the strip if that bites
+const TAB_MIN: f32 = 32.0;
+/// Narrower than this, only the active tab has room for a close button.
+const TAB_CLOSE_MIN: f32 = 60.0;
+
+pub(crate) enum TabClick {
+    Switch(usize),
+    Close(usize),
+}
+
+/// Browser-style tabs across the `ui` from `x` on, leaving room for a button after them.
+/// Returns what was clicked and where the tabs end.
+pub(crate) fn tabs(
+    ui: &mut egui::Ui,
+    mut x: f32,
+    titles: &[String],
+    active_tab: usize,
+    close_tip: &str,
+) -> (Option<TabClick>, f32) {
+    let p = &DARK;
+    let strip = ui.max_rect();
+    let border = egui::Stroke::new(1.0, p.border);
+    let n = titles.len();
+    let room = strip.right() - x - ICON_BTN - 16.0;
+    let tab_w = (room / n as f32).clamp(TAB_MIN, TAB_MAX);
+    let mut click = None;
+    for (i, title) in titles.iter().enumerate() {
+        let r = egui::Rect::from_min_max(
+            egui::pos2(x, strip.top() + 6.0),
+            egui::pos2(x + tab_w, strip.bottom()),
+        );
+        x += tab_w;
+        let resp = ui
+            .allocate_rect(r, egui::Sense::click())
+            .on_hover_text(title);
+        let active = i == active_tab;
+        let painter = ui.painter();
+        if active {
+            let round = egui::CornerRadius {
+                nw: 8,
+                ne: 8,
+                sw: 0,
+                se: 0,
+            };
+            painter.rect_filled(r, round, p.bg);
+            painter.rect_stroke(r, round, border, egui::StrokeKind::Inside);
+            // open bottom edge: the active tab flows into the page below
+            painter.hline(
+                r.left() + 1.0..=r.right() - 1.0,
+                r.bottom() - 0.5,
+                egui::Stroke::new(1.0, p.bg),
+            );
+        } else {
+            if resp.hovered() {
+                painter.rect_filled(r.shrink2(egui::vec2(3.0, 4.0)), 6.0, p.surface);
+            }
+            // thin divider between two inactive tabs
+            if i + 1 < n && i + 1 != active_tab {
+                let y = r.center().y;
+                painter.vline(r.right(), y - 8.0..=y + 8.0, border);
+            }
+        }
+
+        let color = if active { p.text } else { p.muted };
+        let has_close = active || tab_w >= TAB_CLOSE_MIN;
+        let galley = truncated(
+            ui,
+            title,
+            13.5,
+            color,
+            tab_w - if has_close { 44.0 } else { 16.0 },
+        );
+        let pos = egui::pos2(r.left() + 12.0, r.center().y - galley.size().y / 2.0);
+        ui.painter().galley(pos, galley, color);
+
+        let xr = egui::Rect::from_center_size(
+            egui::pos2(r.right() - 18.0, r.center().y),
+            egui::Vec2::splat(20.0),
+        );
+        let mut x_clicked = false;
+        if has_close {
+            let xb = ui.allocate_rect(xr, egui::Sense::click());
+            if active || resp.hovered() || xb.hovered() {
+                if xb.hovered() {
+                    ui.painter().rect_filled(xr, 4.0, p.surface);
+                }
+                ui.painter().text(
+                    xr.center(),
+                    egui::Align2::CENTER_CENTER,
+                    icon::CLOSE,
+                    egui::FontId::proportional(13.0),
+                    if xb.hovered() { p.text } else { p.muted },
+                );
+            }
+            x_clicked = xb.on_hover_text(close_tip).clicked();
+        }
+        if x_clicked || resp.middle_clicked() {
+            click = Some(TabClick::Close(i));
+        } else if resp.clicked() {
+            click = Some(TabClick::Switch(i));
+        }
+    }
+    (click, x)
 }

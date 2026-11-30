@@ -117,8 +117,9 @@ pub(crate) struct Notefy {
     invite: Option<invite::InviteDialog>,
     /// Source popup (`Some` = open).
     source: Option<source::SourceDialog>,
-    /// PDF shown to the right of the note (`None` = closed).
-    pdf: Option<pdf_pane::PdfPane>,
+    /// PDFs in the tabs to the right of the note (empty = pane closed) and the one shown.
+    pdfs: Vec<pdf_pane::PdfPane>,
+    pdf_at: usize,
     /// The auto-update's outcome arrives here (`None` = done).
     updating: Option<Receiver<Result<Option<String>, String>>>,
     /// Share dialog (`Some` = open).
@@ -248,7 +249,8 @@ impl Notefy {
             math_picker: None,
             invite: None,
             source: None,
-            pdf: None,
+            pdfs: vec![],
+            pdf_at: 0,
             updating: None,
             share: None,
         };
@@ -354,7 +356,7 @@ impl Notefy {
         self.tabs = vec![Tab::default()];
         self.active = 0;
         self.current = None;
-        self.pdf = None;
+        self.pdfs.clear();
         self.buffer.clear();
         self.dirty = false;
         self.refresh();
@@ -644,7 +646,7 @@ impl Notefy {
         save_paths("bookmarks", &self.bookmarks);
     }
 
-    /// Rewrite every remembered path: open note and PDF, tabs + their history, bookmarks.
+    /// Rewrite every remembered path: open note and PDFs, tabs + their history, bookmarks.
     /// `f` returns the new path, or `None` to forget it (deleted file).
     fn remap_paths(&mut self, f: impl Fn(&Path) -> Option<PathBuf>) {
         let map = |v: &mut Vec<PathBuf>| *v = v.iter().filter_map(|p| f(p)).collect();
@@ -654,7 +656,7 @@ impl Notefy {
             map(&mut t.fwd);
         }
         map(&mut self.bookmarks);
-        self.remap_pdf(&f);
+        self.remap_pdfs(&f);
         self.current = self.current.as_deref().and_then(&f);
         self.cursor_note = self.cursor_note.as_deref().and_then(&f);
         self.cursors = std::mem::take(&mut self.cursors)

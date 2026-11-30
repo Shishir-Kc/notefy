@@ -1,7 +1,7 @@
-//! PDF pane to the right of the note: pages below each other, zoom (Ctrl+scroll), right-drag
+//! PDF pane to the right of the note: a tab per PDF, pages below each other, zoom (Ctrl+scroll), right-drag
 //! moves them, left-drag selects text to copy.
 
-use super::widgets::{ICON_BTN, icon_button, truncated};
+use super::widgets::{ICON_BTN, TabClick, icon_button, icon_button_at, tabs, truncated};
 use super::*;
 use crate::{
     icon,
@@ -17,7 +17,7 @@ const MAX_PIXELS: f32 = 16e6;
 /// A place in the text: page and character.
 type Place = (usize, usize);
 
-/// The open PDF.
+/// An open PDF.
 pub(crate) struct PdfPane {
     path: PathBuf,
     doc: Doc,
@@ -28,6 +28,8 @@ pub(crate) struct PdfPane {
     /// Screen points per PDF point and scroll offset last frame, to keep the place on a zoom.
     scale: f32,
     offset: Vec2,
+    /// Just opened or switched to: scroll to `offset`.
+    fresh: bool,
     /// Drawn pages near the view: their scale and picture (`None` = can't be drawn).
     pages: HashMap<usize, (f32, Option<egui::TextureHandle>)>,
     /// A page is being drawn.
@@ -41,22 +43,48 @@ pub(crate) struct PdfPane {
 }
 
 impl Notefy {
-    /// Show `path` in the pane.
+    /// Show `path` in the pane, in the tab that has it already or a new one.
     pub(crate) fn open_pdf(&mut self, ctx: &egui::Context, path: PathBuf) {
+        if let Some(i) = self.pdfs.iter().position(|d| d.path == path) {
+            self.switch_pdf(i);
+            return;
+        }
         let ctx = ctx.clone();
-        self.pdf = Some(PdfPane {
+        self.pdfs.push(PdfPane {
             doc: pdf::open(path.clone(), move || ctx.request_repaint()),
             path,
             sizes: None,
             zoom: 1.0,
             scale: 0.0,
             offset: Vec2::ZERO,
+            fresh: true,
             pages: HashMap::new(),
             waiting: false,
             texts: HashMap::new(),
             selection: None,
             copy: false,
         });
+        self.switch_pdf(self.pdfs.len() - 1);
+    }
+
+    fn switch_pdf(&mut self, i: usize) {
+        if i != self.pdf_at
+            && let Some(old) = self.pdfs.get_mut(self.pdf_at)
+        {
+            old.pages.clear(); // drawn again when it is back
+        }
+        self.pdf_at = i;
+        self.pdfs[i].fresh = true;
+    }
+
+    fn close_pdf(&mut self, i: usize) {
+        self.pdfs.remove(i);
+        if i < self.pdf_at || self.pdf_at == self.pdfs.len() {
+            self.pdf_at = self.pdf_at.saturating_sub(1);
+        }
+        if let Some(d) = self.pdfs.get_mut(self.pdf_at) {
+            d.fresh = true;
+        }
     }
 
     /// Open the PDF a link in the open note points to.
@@ -68,30 +96,65 @@ impl Notefy {
     }
 
     /// Follow a renamed, moved or deleted file (see `remap_paths`).
-    pub(crate) fn remap_pdf(&mut self, f: impl Fn(&Path) -> Option<PathBuf>) {
-        self.pdf = self.pdf.take().and_then(|mut d| {
-            d.path = f(&d.path)?;
-            Some(d)
-        });
+    pub(crate) fn remap_pdfs(&mut self, f: impl Fn(&Path) -> Option<PathBuf>) {
+        for i in (0..self.pdfs.len()).rev() {
+            match f(&self.pdfs[i].path) {
+                Some(p) => self.pdfs[i].path = p,
+                None => self.close_pdf(i),
+            }
+        }
     }
 
     pub(crate) fn pdf_pane(&mut self, ui: &mut egui::Ui) {
         let room = ui.available_width();
         // too narrow for both (sidebar open in a small window): back when there is room
-        if room < 360.0 {
+        if room < 360.0 || self.pdfs.is_empty() {
             return;
         }
         let p = self.pal();
-        let Some(mut d) = self.pdf.take() else { return };
-        let mut close = false;
+        let titles: Vec<String> = self
+            .pdfs
+            .iter()
+            .map(|d| {
+                let name = d.path.file_stem().unwrap_or_default();
+                name.to_string_lossy().into_owned()
+            })
+            .collect();
+        let (mut click, mut add) = (None, false);
         egui::Panel::right("pdf-pane")
             .resizable(true)
             .default_size(room * 0.5)
             .size_range(180.0..=(room - 180.0))
-            .frame(egui::Frame::new().fill(p.panel))
-            .show(ui, |ui| close = d.show(ui, p));
-        if !close {
-            self.pdf = Some(d);
+            .frame(egui::Frame::new().fill(p.bg))
+            .show(ui, |ui| {
+                egui::Panel::top("pdf-tabs")
+                    .exact_size(40.0)
+                    .show_separator_line(false)
+                    .frame(egui::Frame::new().fill(p.panel))
+                    .show(ui, |ui| {
+                        let strip = ui.max_rect();
+                        ui.painter().hline(
+                            strip.x_range(),
+                            strip.bottom() - 0.5,
+                            Stroke::new(1.0, p.border),
+                        );
+                        let x = strip.left() + 8.0;
+                        let end;
+                        (click, end) = tabs(ui, x, &titles, self.pdf_at, "Close the PDF");
+                        let plus = Rect::from_center_size(
+                            pos2(end + 8.0 + ICON_BTN / 2.0, strip.center().y + 3.0),
+                            Vec2::splat(ICON_BTN),
+                        );
+                        add = icon_button_at(ui, plus, icon::ADD, "Open another PDF", false)
+                            .clicked();
+                    });
+                self.pdfs[self.pdf_at].show(ui, p);
+            });
+        match click {
+            Some(TabClick::Switch(i)) => self.switch_pdf(i),
+            Some(TabClick::Close(i)) => self.close_pdf(i),
+            None if add => self.open_source(),
+            None => {}
         }
     }
 }
@@ -226,21 +289,20 @@ impl PdfPane {
         }
     }
 
-    /// Draw the pane; true = close it.
-    fn show(&mut self, ui: &mut egui::Ui, p: &Palette) -> bool {
+    /// Draw the bar and the pages.
+    fn show(&mut self, ui: &mut egui::Ui, p: &Palette) {
         self.events(ui.ctx());
-        let mut close = false;
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         ui.spacing_mut().scroll.fade.strength = 0.0; // looks like dirt on white pages
         egui::Panel::top("pdf-bar")
-            .exact_size(40.0)
+            .exact_size(36.0)
             .frame(
                 egui::Frame::new()
-                    .fill(p.panel)
+                    .fill(p.bg)
                     .inner_margin(Margin::symmetric(8, 0)),
             )
             .show(ui, |ui| {
-                ui.horizontal_centered(|ui| close = self.bar(ui, p));
+                ui.horizontal_centered(|ui| self.bar(ui, p));
             });
         let sizes = match &self.sizes {
             Some(Ok(s)) => s.clone(),
@@ -250,7 +312,7 @@ impl PdfPane {
                     _ => "Opening…",
                 };
                 ui.centered_and_justified(|ui| ui.label(RichText::new(text).color(p.muted)));
-                return close;
+                return;
             }
         };
         let view = ui.available_rect_before_wrap();
@@ -265,13 +327,19 @@ impl PdfPane {
         let content = vec2((widest * scale + 2.0 * GAP).max(view.width()), height);
 
         let mut area = egui::ScrollArea::both().auto_shrink(false);
-        if self.scale > 0.0 && self.scale != scale {
-            // zoomed or resized: keep the middle of the view where it was
+        if self.fresh || self.scale != scale {
+            // zoomed, resized or another PDF: keep the middle of the view where it was
             let half = view.size() / 2.0;
-            let to = (self.offset + half) * (scale / self.scale) - half;
+            let k = if self.scale > 0.0 {
+                scale / self.scale
+            } else {
+                1.0
+            };
+            let to = (self.offset + half) * k - half;
             area = area.scroll_offset(to.max(Vec2::ZERO));
         }
         self.scale = scale;
+        self.fresh = false;
 
         let (ppp, max_side) = ui.input(|i| (i.pixels_per_point(), i.max_texture_side as f32));
         let mut wanted = None;
@@ -361,20 +429,17 @@ impl PdfPane {
         if let (false, Some(job)) = (self.waiting, wanted) {
             self.waiting = self.doc.tx.send(job).is_ok();
         }
-        close
     }
 
-    /// Name, page number, zoom and close; true = close.
-    fn bar(&mut self, ui: &mut egui::Ui, p: &Palette) -> bool {
+    /// Name, page number and zoom.
+    fn bar(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let name = self
             .path
             .file_name()
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        let mut close = false;
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            close = icon_button(ui, icon::CLOSE, "Close the PDF", false).clicked();
             if icon_button(ui, icon::ADD, "Zoom in (Ctrl+scroll)", false).clicked() {
                 self.zoom = (self.zoom * 1.25).min(8.0);
             }
@@ -408,6 +473,41 @@ impl PdfPane {
                 });
             }
         });
-        close
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tabs_open_switch_close_move() {
+        let root = std::env::temp_dir().join(format!("notefy-pdftabs-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("n.md"), "").unwrap();
+        let mut app = Notefy::with_vault(root.clone());
+        let ctx = egui::Context::default();
+        let pdf = |n: &str| root.join(n);
+        for n in ["a.pdf", "b.pdf", "c.pdf", "a.pdf"] {
+            app.open_pdf(&ctx, pdf(n));
+        }
+        assert_eq!((app.pdfs.len(), app.pdf_at), (3, 0)); // a again: its tab
+        let shown = |app: &Notefy| app.pdfs.get(app.pdf_at).map(|d| d.path.clone());
+        app.switch_pdf(1);
+        app.close_pdf(0); // another tab: b stays
+        assert_eq!(shown(&app), Some(pdf("b.pdf")));
+        app.remap_pdfs(|p| Some(p.with_extension("PDF"))); // moved
+        assert_eq!(shown(&app), Some(pdf("b.PDF")));
+        app.remap_pdfs(|p| (*p != pdf("b.PDF")).then(|| p.into())); // deleted
+        assert_eq!(shown(&app), Some(pdf("c.PDF")));
+        app.open_pdf(&ctx, pdf("d.pdf"));
+        app.close_pdf(1); // the last one, shown
+        assert_eq!(shown(&app), Some(pdf("c.PDF")));
+        app.close_pdf(0);
+        assert_eq!((shown(&app), app.pdf_at), (None, 0));
+        app.open_pdf(&ctx, pdf("e.pdf"));
+        assert_eq!(shown(&app), Some(pdf("e.pdf")));
+        fs::remove_dir_all(&root).unwrap();
     }
 }

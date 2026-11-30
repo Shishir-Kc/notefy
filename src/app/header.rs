@@ -1,17 +1,10 @@
 //! Top of the editor pane: the browser-style tab strip and the navigation bar
 //! (back/forward, breadcrumb, bookmark toggle, "more" menu with Insert/Delete).
 
-use super::widgets::{ICON_BTN, icon_button, icon_button_at, truncated};
+use super::widgets::{ICON_BTN, TabClick, icon_button, icon_button_at, tabs, truncated};
 use super::*;
 use crate::{icon, theme::*};
-use eframe::egui::{self, CornerRadius, RichText, Stroke};
-
-/// Widest a tab gets; tabs shrink (down to `TAB_MIN`) when many are open.
-const TAB_MAX: f32 = 220.0;
-// shortcut: ~10 tabs fit a 400px pane, past that they run off the edge; scroll the strip if that bites
-const TAB_MIN: f32 = 32.0;
-/// Narrower than this, only the active tab has room for a close button.
-const TAB_CLOSE_MIN: f32 = 60.0;
+use eframe::egui::{self, RichText, Stroke};
 
 impl Notefy {
     pub(crate) fn tab_strip(&mut self, ui: &mut egui::Ui) {
@@ -34,89 +27,15 @@ impl Notefy {
             x += ICON_BTN + 8.0;
         }
 
-        let n = self.tabs.len();
-        let room = strip.right() - x - ICON_BTN - 16.0;
-        let tab_w = (room / n as f32).clamp(TAB_MIN, TAB_MAX);
-        let (mut switch, mut close) = (None, None);
-        for i in 0..n {
-            let r = egui::Rect::from_min_max(
-                egui::pos2(x, strip.top() + 6.0),
-                egui::pos2(x + tab_w, strip.bottom()),
-            );
-            x += tab_w;
-            let resp = ui.allocate_rect(r, egui::Sense::click());
-            let active = i == self.active;
-            let painter = ui.painter();
-            if active {
-                let round = CornerRadius {
-                    nw: 8,
-                    ne: 8,
-                    sw: 0,
-                    se: 0,
-                };
-                painter.rect_filled(r, round, p.bg);
-                painter.rect_stroke(r, round, border, egui::StrokeKind::Inside);
-                // open bottom edge: the active tab flows into the page below
-                painter.hline(
-                    r.left() + 1.0..=r.right() - 1.0,
-                    r.bottom() - 0.5,
-                    Stroke::new(1.0, p.bg),
-                );
-            } else {
-                if resp.hovered() {
-                    painter.rect_filled(r.shrink2(egui::vec2(3.0, 4.0)), 6.0, p.surface);
-                }
-                // thin divider between two inactive tabs
-                if i + 1 < n && i + 1 != self.active {
-                    let y = r.center().y;
-                    painter.vline(r.right(), y - 8.0..=y + 8.0, border);
-                }
-            }
-
-            let title = self.tabs[i]
-                .path
-                .as_ref()
-                .and_then(|t| t.file_stem())
-                .map_or("New tab".into(), |s| s.to_string_lossy().into_owned());
-            let color = if active { p.text } else { p.muted };
-            let has_close = active || tab_w >= TAB_CLOSE_MIN;
-            let galley = truncated(
-                ui,
-                &title,
-                13.5,
-                color,
-                tab_w - if has_close { 44.0 } else { 16.0 },
-            );
-            let pos = egui::pos2(r.left() + 12.0, r.center().y - galley.size().y / 2.0);
-            ui.painter().galley(pos, galley, color);
-
-            let xr = egui::Rect::from_center_size(
-                egui::pos2(r.right() - 18.0, r.center().y),
-                egui::Vec2::splat(20.0),
-            );
-            let mut x_clicked = false;
-            if has_close {
-                let xb = ui.allocate_rect(xr, egui::Sense::click());
-                if active || resp.hovered() || xb.hovered() {
-                    if xb.hovered() {
-                        ui.painter().rect_filled(xr, 4.0, p.surface);
-                    }
-                    ui.painter().text(
-                        xr.center(),
-                        egui::Align2::CENTER_CENTER,
-                        icon::CLOSE,
-                        egui::FontId::proportional(13.0),
-                        if xb.hovered() { p.text } else { p.muted },
-                    );
-                }
-                x_clicked = xb.on_hover_text("Close tab (Ctrl+W)").clicked();
-            }
-            if x_clicked || resp.middle_clicked() {
-                close = Some(i);
-            } else if resp.clicked() {
-                switch = Some(i);
-            }
-        }
+        let titles: Vec<String> = self
+            .tabs
+            .iter()
+            .map(|t| {
+                let name = t.path.as_ref().and_then(|t| t.file_stem());
+                name.map_or("New tab".into(), |s| s.to_string_lossy().into_owned())
+            })
+            .collect();
+        let (click, x) = tabs(ui, x, &titles, self.active, "Close tab (Ctrl+W)");
 
         let plus = egui::Rect::from_center_size(
             egui::pos2(x + 8.0 + ICON_BTN / 2.0, cy + 3.0),
@@ -124,12 +43,11 @@ impl Notefy {
         );
         let new_tab = icon_button_at(ui, plus, icon::ADD, "New tab (Ctrl+T)", false).clicked();
 
-        if let Some(i) = close {
-            self.close_tab(i);
-        } else if let Some(i) = switch {
-            self.switch_tab(i);
-        } else if new_tab {
-            self.new_tab();
+        match click {
+            Some(TabClick::Close(i)) => self.close_tab(i),
+            Some(TabClick::Switch(i)) => self.switch_tab(i),
+            None if new_tab => self.new_tab(),
+            None => {}
         }
     }
 
