@@ -10,6 +10,7 @@ mod config;
 mod live;
 mod math;
 mod math_ref;
+mod pdf;
 mod semantic;
 mod theme;
 mod update;

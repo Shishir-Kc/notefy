@@ -201,6 +201,7 @@ impl Notefy {
                     });
             });
         match to_open {
+            Some((path, _)) if is_pdf(&path) => self.open_pdf(ui.ctx(), path),
             Some((path, true)) => self.open_new_tab(path),
             Some((path, false)) => self.open(path),
             None => {}
@@ -339,10 +340,15 @@ fn render_tree(ui: &mut egui::Ui, dir: &Dir, tc: &mut TreeCtx, depth: usize) {
         .map(|f| {
             (
                 f,
-                f.file_stem()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned(),
+                // notes without ".md", PDFs with their extension to tell them apart
+                if is_pdf(f) {
+                    f.file_name()
+                } else {
+                    f.file_stem()
+                }
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
                 None,
             )
         })

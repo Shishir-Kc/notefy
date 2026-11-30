@@ -8,6 +8,7 @@ mod graph;
 mod header;
 mod help;
 mod invite;
+mod pdf_pane;
 mod share;
 mod sidebar;
 mod widgets;
@@ -113,6 +114,8 @@ pub(crate) struct Notefy {
     math_picker: Option<help::MathPicker>,
     /// Invitation code dialog (`Some` = open).
     invite: Option<invite::InviteDialog>,
+    /// PDF shown to the right of the note (`None` = closed).
+    pdf: Option<pdf_pane::PdfPane>,
     /// The auto-update's outcome arrives here (`None` = done).
     updating: Option<Receiver<Result<Option<String>, String>>>,
     /// Share dialog (`Some` = open).
@@ -241,6 +244,7 @@ impl Notefy {
             help: None,
             math_picker: None,
             invite: None,
+            pdf: None,
             updating: None,
             share: None,
         };
@@ -346,6 +350,7 @@ impl Notefy {
         self.tabs = vec![Tab::default()];
         self.active = 0;
         self.current = None;
+        self.pdf = None;
         self.buffer.clear();
         self.dirty = false;
         self.refresh();
@@ -635,7 +640,7 @@ impl Notefy {
         save_paths("bookmarks", &self.bookmarks);
     }
 
-    /// Rewrite every remembered note path: open note, tabs + their history, bookmarks.
+    /// Rewrite every remembered path: open note and PDF, tabs + their history, bookmarks.
     /// `f` returns the new path, or `None` to forget it (deleted file).
     fn remap_paths(&mut self, f: impl Fn(&Path) -> Option<PathBuf>) {
         let map = |v: &mut Vec<PathBuf>| *v = v.iter().filter_map(|p| f(p)).collect();
@@ -645,6 +650,7 @@ impl Notefy {
             map(&mut t.fwd);
         }
         map(&mut self.bookmarks);
+        self.remap_pdf(&f);
         self.current = self.current.as_deref().and_then(&f);
         self.cursor_note = self.cursor_note.as_deref().and_then(&f);
         self.cursors = std::mem::take(&mut self.cursors)
@@ -920,6 +926,8 @@ impl eframe::App for Notefy {
         if open != before {
             self.sidebar_open = open;
         }
+
+        self.pdf_pane(ui);
 
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(p.bg))

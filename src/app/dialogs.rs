@@ -284,7 +284,7 @@ impl Notefy {
             .show(ctx, |ui| {
                 ui.set_max_width(fit_width(ctx, 420.0));
                 ui.label(
-                    RichText::new(format!("{}  Delete note", icon::TRASH))
+                    RichText::new(format!("{}  Delete file", icon::TRASH))
                         .size(16.0)
                         .strong(),
                 );

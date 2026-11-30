@@ -155,6 +155,7 @@ impl Notefy {
             None
         };
         let mut preview = None;
+        let mut pdf_link = None;
 
         let tables = live::tables(&self.buffer, theme.char_w);
         // Enter inside a cell would split the row and break the table
@@ -338,6 +339,13 @@ impl Notefy {
                                 .as_ref()
                                 .is_some_and(|s| s.start <= span.end && s.end >= span.start);
                             match hit {
+                                live::LinkHit::Wiki(t) | live::LinkHit::Url(t)
+                                    if is_pdf_link(&t) =>
+                                {
+                                    if ctrl || !editing {
+                                        pdf_link = Some(t);
+                                    }
+                                }
                                 live::LinkHit::Wiki(t) if ctrl => preview = Some(t),
                                 live::LinkHit::Wiki(t) if !editing => self.pending_link = Some(t),
                                 live::LinkHit::Url(u) if ctrl => {
@@ -452,6 +460,9 @@ impl Notefy {
         }
         if let Some(t) = preview {
             self.show_preview(&ctx, &t);
+        }
+        if let Some(t) = pdf_link {
+            self.open_pdf_link(&ctx, &t);
         }
         if let Some(t) = self.pending_link.take() {
             self.open_wikilink(&t);

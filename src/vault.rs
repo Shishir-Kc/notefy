@@ -24,7 +24,7 @@ pub(crate) struct Dir {
 
 pub(crate) const SKIP_DIRS: &[&str] = &["node_modules", "target"];
 
-/// Recursively scan `dir` into a tree of folders and `.md` files.
+/// Recursively scan `dir` into a tree of folders, `.md` and `.pdf` files.
 pub(crate) fn scan_dir(root: &Path, dir: &Path, notes: &mut Vec<Note>) -> Option<Dir> {
     let entries = fs::read_dir(dir).ok()?;
     let mut node = Dir {
@@ -61,12 +61,87 @@ pub(crate) fn scan_dir(root: &Path, dir: &Path, notes: &mut Vec<Note>) -> Option
                 path: path.clone(),
             });
             node.files.push(path);
+        } else if is_pdf(&path) {
+            node.files.push(path);
         }
     }
     node.dirs.sort_by_key(|d| d.name.to_lowercase());
     node.files
         .sort_by_key(|f| f.to_string_lossy().to_lowercase());
     Some(node)
+}
+
+pub(crate) fn is_pdf(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("pdf"))
+}
+
+/// Does a link point to a PDF file (not one on the web)?
+pub(crate) fn is_pdf_link(target: &str) -> bool {
+    !target.contains("://") && is_pdf(Path::new(link_path(target)))
+}
+
+/// A link target without `<>` and `#page=2`.
+fn link_path(target: &str) -> &str {
+    let t = target.trim().trim_start_matches('<').trim_end_matches('>');
+    match t.rsplit_once('#') {
+        Some((file, _)) if is_pdf(Path::new(file)) => file,
+        _ => t,
+    }
+}
+
+/// The PDF a link in a note in `dir` means: relative to the note, else to the vault, else by
+/// its bare name anywhere in the vault.
+pub(crate) fn find_pdf(vault: &Path, dir: &Path, target: &str) -> Option<PathBuf> {
+    let raw = link_path(target);
+    let decoded = percent_decode(raw);
+    for t in [raw, &decoded] {
+        for base in [dir, vault] {
+            let p = tidy(&base.join(t));
+            if is_pdf(&p) && p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    let name = Path::new(&decoded).file_name()?;
+    let bare = Path::new(&decoded).components().count() == 1;
+    vault_files(vault)
+        .into_iter()
+        .find(|f| bare && is_pdf(f) && f.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+}
+
+/// `path` with `a/..` taken out, so it equals the path in the file tree.
+fn tidy(path: &Path) -> PathBuf {
+    use std::path::Component as C;
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match (c, out.components().next_back()) {
+            (C::ParentDir, Some(C::Normal(_))) => {
+                out.pop();
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// `My%20file` → `My file`; anything that isn't valid stays as it is.
+fn percent_decode(s: &str) -> String {
+    let (b, mut out, mut i) = (s.as_bytes(), vec![], 0);
+    while i < b.len() {
+        let hex = |k: usize| b.get(k).and_then(|c| (*c as char).to_digit(16));
+        match (b[i], hex(i + 1), hex(i + 2)) {
+            (b'%', Some(h), Some(l)) => {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+            }
+            (c, ..) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| s.to_string())
 }
 
 /// Every file in the vault (notes and attachments), skipping hidden and `SKIP_DIRS` folders.
@@ -275,6 +350,41 @@ pub(crate) fn is_subsequence(needle: &str, hay: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pdf_links() {
+        for yes in ["a.pdf", "x/My File.PDF", "<a b.pdf>", "a.pdf#page=2"] {
+            assert!(is_pdf_link(yes), "{yes}");
+        }
+        for no in ["https://x.y/a.pdf", "a.md", "Note", "pdf", "#a"] {
+            assert!(!is_pdf_link(no), "{no}");
+        }
+        let v = std::env::temp_dir().join(format!("notefy-pdf-{}", std::process::id()));
+        fs::create_dir_all(v.join("sub/docs")).unwrap();
+        for f in ["top.pdf", "sub/docs/My ü.pdf", "sub/50%25.pdf", "note.md"] {
+            fs::write(v.join(f), "").unwrap();
+        }
+        let find = |t: &str| find_pdf(&v, &v.join("sub"), t);
+        assert_eq!(find("../top.pdf"), Some(v.join("top.pdf")));
+        assert_eq!(find("top.pdf#page=2"), Some(v.join("top.pdf")));
+        for t in [
+            "docs/My%20%C3%BC.pdf",
+            "<docs/My ü.pdf>",
+            "sub/docs/My ü.pdf",
+            "my ü.pdf",
+        ] {
+            assert_eq!(find(t), Some(v.join("sub/docs/My ü.pdf")), "{t}");
+        }
+        assert_eq!(find("50%25.pdf"), Some(v.join("sub/50%25.pdf"))); // literal name wins
+        assert_eq!(find("other/top.pdf"), None);
+        assert_eq!(find("missing.pdf"), None);
+        assert_eq!(percent_decode("a%2"), "a%2");
+
+        let mut notes = vec![];
+        let tree = scan_dir(&v, &v, &mut notes).unwrap();
+        assert_eq!((tree.files.len(), notes.len()), (2, 1)); // PDFs are listed, but aren't notes
+        fs::remove_dir_all(&v).unwrap();
+    }
 
     #[test]
     fn relative_paths() {
