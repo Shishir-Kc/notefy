@@ -25,6 +25,7 @@ cargo clippy           # keep it warning-free
 | `src/app/sidebar.rs` | View switcher (files/search/bookmarks), tree toolbar, file tree with drag-and-drop, bookmarks list, vault switcher. |
 | `src/app/graph.rs` | Graph view of `[[links]]` (force layout, pan/zoom, click to open), drawn in place of the editor. |
 | `src/app/share.rs` | Share dialog (note or whole vault, link or access code, read-only or editable) and applying cloud events, incl. web edits (taken if our copy is unchanged, else saved as `<name> (web edit).md`). |
+| `src/app/source.rs` | Source popup: the vault's PDFs by name, adding one (copied to `<vault>/Source/`). PDFs are never in the file tree. |
 | `src/app/pdf_pane.rs` | PDF pane beside the note: scroll, zoom; asks `pdf.rs` for one visible page at a time. |
 | `src/app/invite.rs` | Invitation code dialog (turns the cloud on); its entry points show only while the cloud is off. |
 | `src/app/dialogs.rs` | Ctrl+Space search modal, delete confirmation, "New folder" prompt. |

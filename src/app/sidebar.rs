@@ -39,6 +39,10 @@ impl Notefy {
                 if icon_button(ui, icon::BOOKMARK, "Bookmarks", on).clicked() {
                     self.side_view = SideView::Bookmarks;
                 }
+                let on = self.source.is_some();
+                if icon_button(ui, icon::PDF, "Source: your PDFs", on).clicked() {
+                    self.open_source();
+                }
                 if icon_button(ui, icon::HELP, "Help", self.help.is_some()).clicked() {
                     self.help = Some(0);
                 }
@@ -201,7 +205,6 @@ impl Notefy {
                     });
             });
         match to_open {
-            Some((path, _)) if is_pdf(&path) => self.open_pdf(ui.ctx(), path),
             Some((path, true)) => self.open_new_tab(path),
             Some((path, false)) => self.open(path),
             None => {}
@@ -340,15 +343,10 @@ fn render_tree(ui: &mut egui::Ui, dir: &Dir, tc: &mut TreeCtx, depth: usize) {
         .map(|f| {
             (
                 f,
-                // notes without ".md", PDFs with their extension to tell them apart
-                if is_pdf(f) {
-                    f.file_name()
-                } else {
-                    f.file_stem()
-                }
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
+                f.file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
                 None,
             )
         })

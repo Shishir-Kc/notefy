@@ -35,10 +35,18 @@ impl Notefy {
         if self.search.last_query.as_deref() != Some(self.search.query.as_str()) {
             self.search.results = search_notes(&self.notes, &self.search.query);
             let q = self.search.query.trim().to_lowercase();
+            if !q.is_empty() {
+                // PDFs go after the notes with a matching name, before the text matches
+                let results = &mut self.search.results;
+                let at = results.iter().position(|r| !name_has(r, &q));
+                let at = at.unwrap_or(results.len());
+                results.splice(at..at, find_pdfs(&self.vault, &q));
+            }
             self.search.snippets = self
                 .search
                 .results
                 .iter()
+                .filter(|p| !is_pdf(p))
                 .filter(|p| {
                     let name = p.file_stem().unwrap_or_default().to_string_lossy();
                     !name.to_lowercase().contains(&q)
@@ -171,10 +179,14 @@ impl Notefy {
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         for (i, path) in list.iter().enumerate() {
-                            let name = path
-                                .file_stem()
-                                .map(|n| n.to_string_lossy().into_owned())
-                                .unwrap_or_default();
+                            let pdf = is_pdf(path);
+                            let name = if pdf {
+                                path.file_name()
+                            } else {
+                                path.file_stem()
+                            }
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
                             let folder = path
                                 .parent()
                                 .and_then(|d| d.strip_prefix(&self.vault).ok())
@@ -203,6 +215,8 @@ impl Notefy {
                                 egui::Align2::LEFT_CENTER,
                                 if showing_recent {
                                     icon::CLOCK
+                                } else if pdf {
+                                    icon::PDF
                                 } else {
                                     icon::FILE
                                 },
@@ -249,6 +263,10 @@ impl Notefy {
             self.search.recent.truncate(8);
             save_paths("recent", &self.search.recent);
             self.search.open = false;
+            if is_pdf(&path) {
+                self.open_pdf(ctx, path);
+                return;
+            }
             let find = self.search.snippets.contains_key(&path);
             self.open(path);
             if find {
@@ -284,7 +302,7 @@ impl Notefy {
             .show(ctx, |ui| {
                 ui.set_max_width(fit_width(ctx, 420.0));
                 ui.label(
-                    RichText::new(format!("{}  Delete file", icon::TRASH))
+                    RichText::new(format!("{}  Delete note", icon::TRASH))
                         .size(16.0)
                         .strong(),
                 );

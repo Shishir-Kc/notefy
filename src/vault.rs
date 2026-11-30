@@ -22,9 +22,12 @@ pub(crate) struct Dir {
     pub(crate) files: Vec<PathBuf>,
 }
 
+/// Vault folder added PDFs are copied to.
+pub(crate) const SOURCE_DIR: &str = "Source";
+
 pub(crate) const SKIP_DIRS: &[&str] = &["node_modules", "target"];
 
-/// Recursively scan `dir` into a tree of folders, `.md` and `.pdf` files.
+/// Recursively scan `dir` into a tree of folders and `.md` files.
 pub(crate) fn scan_dir(root: &Path, dir: &Path, notes: &mut Vec<Note>) -> Option<Dir> {
     let entries = fs::read_dir(dir).ok()?;
     let mut node = Dir {
@@ -47,6 +50,11 @@ pub(crate) fn scan_dir(root: &Path, dir: &Path, notes: &mut Vec<Note>) -> Option
                 continue;
             }
             if let Some(child) = scan_dir(root, &path, notes) {
+                // only PDFs in it: the Source popup shows those
+                let empty = child.dirs.is_empty() && child.files.is_empty();
+                if empty && dir == root && fname == SOURCE_DIR {
+                    continue;
+                }
                 node.dirs.push(child);
             }
         } else if path
@@ -60,8 +68,6 @@ pub(crate) fn scan_dir(root: &Path, dir: &Path, notes: &mut Vec<Note>) -> Option
                     .replace(std::path::MAIN_SEPARATOR, "/"),
                 path: path.clone(),
             });
-            node.files.push(path);
-        } else if is_pdf(&path) {
             node.files.push(path);
         }
     }
@@ -108,6 +114,48 @@ pub(crate) fn find_pdf(vault: &Path, dir: &Path, target: &str) -> Option<PathBuf
     vault_files(vault)
         .into_iter()
         .find(|f| bare && is_pdf(f) && f.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+}
+
+/// Does the file name contain `query`, whatever the case?
+pub(crate) fn name_has(path: &Path, query: &str) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    name.to_lowercase().contains(&query.trim().to_lowercase())
+}
+
+/// The vault's PDFs whose name contains `query`, by name.
+pub(crate) fn find_pdfs(vault: &Path, query: &str) -> Vec<PathBuf> {
+    let mut out = vault_files(vault);
+    out.retain(|f| is_pdf(f) && name_has(f, query));
+    out.sort_by_key(|f| f.file_name().map(|n| n.to_string_lossy().to_lowercase()));
+    out
+}
+
+/// Copy the PDF `src` into the vault's `Source` folder, never over another file. One that is
+/// in the vault already stays where it is.
+pub(crate) fn add_source(vault: &Path, src: &Path) -> Result<PathBuf, String> {
+    if !is_pdf(src) {
+        return Err("Only PDF files can be added".into());
+    }
+    let real = |p: &Path| p.canonicalize().ok();
+    if let (Some(v), Some(s)) = (real(vault), real(src))
+        && let Ok(rel) = s.strip_prefix(v)
+    {
+        return Ok(vault.join(rel));
+    }
+    let dir = vault.join(SOURCE_DIR);
+    let failed = |e| format!("Adding the PDF failed: {e}");
+    fs::create_dir_all(&dir).map_err(failed)?;
+    let mut dest = dir.join(src.file_name().unwrap_or_default());
+    let mut i = 1;
+    while dest.exists() {
+        dest = dir.join(format!("{} {i}.pdf", stem(src)));
+        i += 1;
+    }
+    if let Err(e) = fs::copy(src, &dest) {
+        let _ = fs::remove_file(&dest); // half a copy
+        return Err(failed(e));
+    }
+    Ok(dest)
 }
 
 /// `path` with `a/..` taken out, so it equals the path in the file tree.
@@ -380,9 +428,42 @@ mod tests {
         assert_eq!(find("missing.pdf"), None);
         assert_eq!(percent_decode("a%2"), "a%2");
 
-        let mut notes = vec![];
-        let tree = scan_dir(&v, &v, &mut notes).unwrap();
-        assert_eq!((tree.files.len(), notes.len()), (2, 1)); // PDFs are listed, but aren't notes
+        // adding: copied, never over another file; one in the vault stays where it is
+        let out = v.with_extension("outside");
+        fs::create_dir_all(&out).unwrap();
+        fs::write(out.join("New.pdf"), "1").unwrap();
+        let source = v.join(SOURCE_DIR);
+        assert_eq!(
+            add_source(&v, &out.join("New.pdf")),
+            Ok(source.join("New.pdf"))
+        );
+        assert_eq!(
+            add_source(&v, &out.join("New.pdf")),
+            Ok(source.join("New 1.pdf"))
+        );
+        assert_eq!(fs::read_to_string(source.join("New.pdf")).unwrap(), "1");
+        assert_eq!(add_source(&v, &v.join("top.pdf")), Ok(v.join("top.pdf")));
+        assert!(add_source(&v, &v.join("note.md")).is_err());
+        assert!(add_source(&v, &out.join("missing.pdf")).is_err());
+        assert!(!source.join("missing.pdf").exists());
+        assert_eq!(find("New.pdf"), Some(source.join("New.pdf"))); // linked by name
+        let names = |q: &str| -> Vec<_> {
+            let found = find_pdfs(&v, q).into_iter();
+            found.map(|f| stem(&f)).collect()
+        };
+        assert_eq!(names(" new"), ["New 1", "New"]);
+        assert_eq!(names("").len(), 5);
+
+        // the tree shows notes only; Source appears once it holds one
+        let tree = || scan_dir(&v, &v, &mut vec![]).unwrap();
+        let dirs = || -> Vec<_> { tree().dirs.into_iter().map(|d| d.name).collect() };
+        assert_eq!(
+            (tree().files, dirs()),
+            (vec![v.join("note.md")], vec!["sub".to_string()])
+        );
+        fs::write(source.join("n.md"), "").unwrap();
+        assert_eq!(dirs(), ["Source", "sub"]);
+        fs::remove_dir_all(&out).unwrap();
         fs::remove_dir_all(&v).unwrap();
     }
 

@@ -113,6 +113,7 @@ pub(crate) mod icon {
     pub const TRASH: &str = "\u{ea81}";
     pub const CLOCK: &str = "\u{ea82}";
     pub const IMAGE: &str = "\u{eaea}";
+    pub const PDF: &str = "\u{eaeb}";
     pub const TABLE: &str = "\u{ebb7}";
     pub const SHARE: &str = "\u{eb18}";
     pub const LINK: &str = "\u{eb15}";

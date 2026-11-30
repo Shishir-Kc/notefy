@@ -11,6 +11,7 @@ mod invite;
 mod pdf_pane;
 mod share;
 mod sidebar;
+mod source;
 mod widgets;
 
 use crate::{
@@ -114,6 +115,8 @@ pub(crate) struct Notefy {
     math_picker: Option<help::MathPicker>,
     /// Invitation code dialog (`Some` = open).
     invite: Option<invite::InviteDialog>,
+    /// Source popup (`Some` = open).
+    source: Option<source::SourceDialog>,
     /// PDF shown to the right of the note (`None` = closed).
     pdf: Option<pdf_pane::PdfPane>,
     /// The auto-update's outcome arrives here (`None` = done).
@@ -244,6 +247,7 @@ impl Notefy {
             help: None,
             math_picker: None,
             invite: None,
+            source: None,
             pdf: None,
             updating: None,
             share: None,
@@ -970,6 +974,7 @@ impl eframe::App for Notefy {
         self.delete_dialog(&ctx);
         self.new_folder_dialog(&ctx);
         self.search_popup(&ctx);
+        self.source_dialog(&ctx);
         self.share_dialog(&ctx);
         self.invite_dialog(&ctx);
         self.help_dialog(&ctx);

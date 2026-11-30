@@ -37,7 +37,7 @@ cargo run --release -- ~/notes # or point it at any folder
 - **Math**: LaTeX between `$…$` (in text) or `$$…$$` (own lines), typeset in place; click a formula to edit it. ⋯ → Insert math expression searches 1,000+ expressions (or takes your own LaTeX); Help (? in the sidebar) documents them
 - `[[Wiki links]]`: type `[[` for note suggestions (↑↓, Enter/Tab, Esc); click a link to open it in a new tab (creates it if missing), Ctrl+click to preview it; Ctrl+click `[text](url)` opens the browser
 - **Reading mode** (book icon above a note, Ctrl+E, per tab): the note is read-only and fully rendered; clicking any link opens it in a new tab, Ctrl+click previews it
-- **PDFs**: click one in the file tree, or a `[[file.pdf]]` / `[text](file.pdf)` link, to read it beside the note; drag the edge to resize, Ctrl+scroll to zoom
+- **PDFs**: the Source popup (PDF icon in the sidebar) copies them into `Source/` and finds them by name, as does Ctrl+Space; click one, or a `[[file.pdf]]` / `[text](file.pdf)` link, to read it beside the note; drag the edge to resize, Ctrl+scroll to zoom
 - **Bookmarks**: bookmark icon above a note; listed in the sidebar's bookmarks view
 - Autosave (1s idle); rename by editing the title (Enter or click away, Esc reverts)
 
