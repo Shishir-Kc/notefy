@@ -29,11 +29,47 @@ impl Notefy {
         }
     }
 
+    /// Put the cursor back where it was in this note, and the keyboard back in the editor
+    /// once nothing else (popup, dialog, text box) uses it.
+    fn restore_cursor(&mut self, ctx: &egui::Context) {
+        let id = editor_id();
+        let saved = self.current.as_ref().and_then(|p| self.cursors.get(p));
+        if self.cursor_note != self.current {
+            // a fresh state also keeps Ctrl+Z from bringing back another note's text
+            let mut st = egui::text_edit::TextEditState::default();
+            st.cursor.set_char_range(saved.copied());
+            st.store(ctx, id);
+            self.cursor_note = self.current.clone();
+        }
+        let focus = ctx.memory(|m| m.focused());
+        if focus == Some(id) {
+            self.typing = true;
+        }
+        if !self.typing || focus == Some(id) || self.reading() || saved.is_none() {
+            return;
+        }
+        let busy = ctx.memory(|m| m.top_modal_layer().is_some()) || egui::Popup::is_any_open(ctx);
+        // Esc in the text itself means leaving it; Esc on something open only closes that
+        let closing = self.find.is_some() || self.find_bar || self.preview.is_some();
+        let left =
+            ctx.memory(|m| m.had_focus_last_frame(id)) && ctx.input(|i| i.key_pressed(Key::Escape));
+        if left && !closing && !busy {
+            self.typing = false;
+        } else if focus.is_none() && !busy {
+            ctx.memory_mut(|m| m.request_focus(id));
+            ctx.request_repaint();
+        } else {
+            // nothing else repaints when the popup or text box goes away
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
+    }
+
     /// Single live-preview editor: markdown is styled in place as you type.
     pub(crate) fn editor(&mut self, ui: &mut egui::Ui) {
         let p = self.pal();
         let id = editor_id();
         let ctx = ui.ctx().clone();
+        self.restore_cursor(&ctx);
 
         // Lines touched by the cursor/selection show their raw markdown markers
         // (never in reading mode, which always shows the rendered note).
@@ -217,6 +253,11 @@ impl Notefy {
                     draw_formulas(ui, &out.galley, out.galley_pos, &theme);
                     let boxes = draw_checkboxes(ui, &out, &self.buffer, &reveal, &theme, p.bg);
                     let r = &out.response.response;
+                    if r.has_focus()
+                        && let (Some(note), Some(c)) = (&self.current, out.cursor_range)
+                    {
+                        self.cursors.insert(note.clone(), c);
+                    }
                     // clicking a checkbox ticks it; the cursor stays put so the line stays rendered
                     let on_box = |pos: Option<egui::Pos2>| {
                         pos.and_then(|pos| boxes.iter().find(|(b, _)| b.contains(pos)))
@@ -788,4 +829,95 @@ fn title_id() -> egui::Id {
 
 pub(crate) fn editor_id() -> egui::Id {
     egui::Id::unique("notefy-editor")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::text::{CCursor, CCursorRange};
+
+    #[test]
+    fn cursor_survives_other_widgets_and_notes() {
+        let dir = std::env::temp_dir().join(format!("notefy-cursor-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.md"), dir.join("b.md"));
+        fs::write(&a, "hello world").unwrap();
+        fs::write(&b, "other").unwrap();
+        let mut app = Notefy::with_vault(dir.clone());
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let frame = |app: &mut Notefy, events: Vec<egui::Event>, modal: bool| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                app.editor(ui);
+                if modal {
+                    egui::Modal::new(egui::Id::unique("m")).show(ui.ctx(), |ui| ui.label("x"));
+                }
+            });
+            out.textures_delta.clear();
+        };
+        let focused = || ctx.memory(|m| m.has_focus(editor_id()));
+        let at = |app: &Notefy| app.cursor_bytes(&ctx).0;
+        let typed = |s: &str| vec![egui::Event::Text(s.into())];
+        let blur = || ctx.memory_mut(|m| m.stop_text_input());
+
+        app.open(a.clone());
+        frame(&mut app, vec![], false);
+        assert!(!focused()); // never typed here: don't grab the keyboard
+        let mut st = egui::text_edit::TextEditState::default();
+        st.cursor
+            .set_char_range(Some(CCursorRange::one(CCursor::new(5))));
+        st.store(&ctx, editor_id());
+        ctx.memory_mut(|m| m.request_focus(editor_id()));
+        frame(&mut app, vec![], false);
+        frame(&mut app, vec![], false);
+
+        // a button or popup took the focus: it comes back, and typing goes on in place
+        blur();
+        frame(&mut app, vec![], false);
+        frame(&mut app, typed("!"), false);
+        assert_eq!(app.buffer, "hello! world");
+
+        // not while a dialog is open
+        frame(&mut app, vec![], true);
+        blur();
+        for _ in 0..3 {
+            frame(&mut app, vec![], true);
+        }
+        assert!(!focused());
+        for _ in 0..3 {
+            frame(&mut app, vec![], false);
+        }
+        assert!(focused());
+
+        // each note has its own cursor, also after a rename
+        app.open(b.clone());
+        frame(&mut app, vec![], false);
+        app.open(a.clone());
+        frame(&mut app, vec![], false);
+        assert_eq!(at(&app), 6);
+        app.rename_current("c");
+        frame(&mut app, vec![], false);
+        assert_eq!(at(&app), 6);
+
+        // Esc leaves the text for good
+        let esc = egui::Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        frame(&mut app, vec![], false);
+        assert!(focused());
+        frame(&mut app, vec![esc], false);
+        frame(&mut app, vec![], false);
+        assert!(!focused());
+        app.dirty = false;
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

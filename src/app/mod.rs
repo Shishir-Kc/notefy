@@ -22,7 +22,7 @@ use dialogs::SearchState;
 use eframe::egui::{self, Key, Margin, Stroke};
 use graph::Graph;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::mpsc::{Receiver, TryRecvError, channel},
@@ -89,6 +89,12 @@ pub(crate) struct Notefy {
     index_at: Option<Instant>,
     /// Wikilink clicked in the editor, opened in a new tab after the frame.
     pending_link: Option<String>,
+    /// Last cursor (or selection) in each note that was typed in.
+    cursors: HashMap<PathBuf, egui::text::CCursorRange>,
+    /// Note the editor's cursor currently belongs to.
+    cursor_note: Option<PathBuf>,
+    /// The editor had the keyboard and gets it back after popups, buttons, … (until Esc).
+    typing: bool,
     /// Editor cursor to keep restoring while a checkbox click is held (see `editor()`).
     check_hold: Option<egui::text_edit::TextEditState>,
     /// `[[` suggestion popup in the editor.
@@ -199,6 +205,9 @@ impl Notefy {
             new_folder: None,
             pending_delete: None,
             pending_link: None,
+            cursors: HashMap::new(),
+            cursor_note: None,
+            typing: false,
             check_hold: None,
             link: LinkPopup::default(),
             preview: None,
@@ -611,6 +620,11 @@ impl Notefy {
         }
         map(&mut self.bookmarks);
         self.current = self.current.as_deref().and_then(&f);
+        self.cursor_note = self.cursor_note.as_deref().and_then(&f);
+        self.cursors = std::mem::take(&mut self.cursors)
+            .into_iter()
+            .filter_map(|(k, c)| Some((f(&k)?, c)))
+            .collect();
         if let Some((Pick::Image(note), _)) = &mut self.picking
             && let Some(p) = f(note)
         {
