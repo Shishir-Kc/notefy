@@ -67,7 +67,10 @@ impl Notefy {
         self.switch_pdf(self.pdfs.len() - 1);
     }
 
-    fn switch_pdf(&mut self, i: usize) {
+    pub(crate) fn switch_pdf(&mut self, i: usize) {
+        if i >= self.pdfs.len() {
+            return;
+        }
         if i != self.pdf_at
             && let Some(old) = self.pdfs.get_mut(self.pdf_at)
         {
@@ -76,12 +79,14 @@ impl Notefy {
         self.pdf_at = i;
         self.pdfs[i].fresh = true;
         self.pdf_hidden = false;
+        self.pdf_focus = true;
     }
 
     /// Show / hide the pane; with nothing to show, the Source popup.
     pub(crate) fn toggle_pdfs(&mut self) {
         if !self.pdfs.is_empty() {
             self.pdf_hidden = !self.pdf_hidden;
+            self.pdf_focus = !self.pdf_hidden;
         } else if self.source.take().is_none() {
             self.open_source();
         }
@@ -119,6 +124,7 @@ impl Notefy {
         let room = ui.available_width();
         // too narrow for both (sidebar open in a small window): back when there is room
         if room < 360.0 || self.pdfs.is_empty() || self.pdf_hidden {
+            self.pdf_focus = false;
             return;
         }
         let p = self.pal();
@@ -131,7 +137,7 @@ impl Notefy {
             })
             .collect();
         let (mut click, mut add) = (None, false);
-        egui::Panel::right("pdf-pane")
+        let pane = egui::Panel::right("pdf-pane")
             .resizable(true)
             .default_size(room * 0.5)
             .size_range(180.0..=(room - 180.0))
@@ -160,6 +166,26 @@ impl Notefy {
                     });
                 self.pdfs[self.pdf_at].show(ui, p);
             });
+        let rect = pane.response.rect;
+        if ui.memory(|m| m.top_modal_layer().is_none()) {
+            // where the mouse is, except while typing: the resting mouse says nothing then
+            let used = ui.input(|i| {
+                use egui::Event as E;
+                let at = i.pointer.latest_pos();
+                let inside = at.is_some_and(|pos| rect.contains(pos));
+                let any = |f: fn(&E) -> bool| i.events.iter().any(f);
+                if any(|e| matches!(e, E::PointerButton { .. })) {
+                    Some(inside)
+                } else if any(|e| matches!(e, E::Text(_))) && !i.modifiers.alt {
+                    Some(false)
+                } else if any(|e| matches!(e, E::PointerMoved(_) | E::MouseWheel { .. })) {
+                    Some(inside)
+                } else {
+                    None
+                }
+            });
+            self.pdf_focus = used.unwrap_or(self.pdf_focus);
+        }
         match click {
             Some(TabClick::Switch(i)) => self.switch_pdf(i),
             Some(TabClick::Close(i)) => self.close_pdf(i),
@@ -489,6 +515,106 @@ impl PdfPane {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alt_numbers_follow_the_side_in_use() {
+        use egui::{Event as E, Modifiers as M};
+        let root = std::env::temp_dir().join(format!("notefy-altnum-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let mut app = Notefy::with_vault(root.clone());
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        app.new_tab();
+        for n in ["a.pdf", "b.pdf"] {
+            app.open_pdf(&ctx, root.join(n));
+        }
+        let run = |app: &mut Notefy, events: Vec<E>| {
+            let size = vec2(1400.0, 900.0);
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                events,
+                ..Default::default()
+            };
+            let mut left = vec![];
+            let mut out = ctx.run_ui(input, |ui| {
+                app.shortcuts(ui.ctx());
+                left = ui.input(|i| i.events.clone());
+                app.pdf_pane(ui);
+            });
+            out.textures_delta.clear(); // egui panics on unhandled ones
+            left
+        };
+        let alt = |key, digit: &str| {
+            let key = E::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: M::ALT,
+            };
+            vec![key, E::Text(digit.into())]
+        };
+        let press = |x| {
+            let pos = pos2(x, 400.0);
+            let pressed = true;
+            let button = egui::PointerButton::Primary;
+            let modifiers = M::NONE;
+            vec![
+                E::PointerMoved(pos),
+                E::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers,
+                },
+            ]
+        };
+        run(&mut app, vec![]);
+        assert_eq!((app.active, app.pdf_at), (1, 1));
+        // a PDF was just opened; the digit must not reach the note
+        let left = run(&mut app, alt(Key::Num1, "1"));
+        assert_eq!((app.active, app.pdf_at), (1, 0));
+        assert!(!left.iter().any(|e| matches!(e, E::Text(_))));
+        run(&mut app, alt(Key::Num9, "9")); // no such tab
+        assert_eq!((app.active, app.pdf_at), (1, 0));
+        // click in the note
+        run(&mut app, press(100.0));
+        run(&mut app, alt(Key::Num1, "1"));
+        assert_eq!((app.active, app.pdf_at), (0, 0));
+        // click in the PDF
+        run(&mut app, press(1300.0));
+        run(&mut app, alt(Key::Num2, "2"));
+        assert_eq!((app.active, app.pdf_at), (0, 1));
+        // writing
+        run(&mut app, vec![E::Text("x".into())]);
+        run(&mut app, alt(Key::Num2, "2"));
+        assert_eq!((app.active, app.pdf_at), (1, 1));
+        // the mouse still rests on the PDF; moving it there is enough to mean it
+        run(&mut app, vec![E::PointerMoved(pos2(1310.0, 400.0))]);
+        run(&mut app, alt(Key::Num1, "1"));
+        assert_eq!((app.active, app.pdf_at), (1, 0));
+        // a digit that comes a frame late is no typing
+        let late = vec![E::ModifiersChanged(M::ALT), E::Text("1".into())];
+        run(&mut app, late);
+        assert!(app.pdf_focus);
+        run(&mut app, vec![E::PointerMoved(pos2(100.0, 400.0))]);
+        run(&mut app, alt(Key::Num1, "1"));
+        assert_eq!((app.active, app.pdf_at), (0, 0));
+        run(&mut app, press(1300.0));
+        run(&mut app, alt(Key::Num2, "2"));
+        assert_eq!((app.active, app.pdf_at), (0, 1));
+        run(&mut app, press(100.0));
+        run(&mut app, alt(Key::Num2, "2"));
+        assert_eq!((app.active, app.pdf_at), (1, 1));
+        // hidden PDFs can't be meant
+        run(&mut app, press(1300.0));
+        app.toggle_pdfs();
+        run(&mut app, vec![]);
+        run(&mut app, alt(Key::Num1, "1"));
+        assert_eq!((app.active, app.pdf_at), (0, 1));
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn tabs_open_switch_close_move() {

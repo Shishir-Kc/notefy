@@ -122,6 +122,8 @@ pub(crate) struct Notefy {
     pdf_at: usize,
     /// The PDF pane is hidden, its tabs stay open.
     pdf_hidden: bool,
+    /// The mouse is at the PDFs and the user isn't typing: Alt+number switches their tabs.
+    pdf_focus: bool,
     /// The auto-update's outcome arrives here (`None` = done).
     updating: Option<Receiver<Result<Option<String>, String>>>,
     /// Share dialog (`Some` = open).
@@ -254,6 +256,7 @@ impl Notefy {
             pdfs: vec![],
             pdf_at: 0,
             pdf_hidden: false,
+            pdf_focus: false,
             updating: None,
             share: None,
         };
@@ -798,6 +801,30 @@ impl Notefy {
         ] = k;
         if pdfs {
             self.toggle_pdfs();
+        }
+        const NUMBERS: [Key; 9] = [
+            Key::Num1,
+            Key::Num2,
+            Key::Num3,
+            Key::Num4,
+            Key::Num5,
+            Key::Num6,
+            Key::Num7,
+            Key::Num8,
+            Key::Num9,
+        ];
+        let number = ctx.input_mut(|i| {
+            let n = NUMBERS.iter().position(|k| i.consume_key(M::ALT, *k))?;
+            // it also arrives as a typed digit
+            let digit = (n + 1).to_string();
+            i.events
+                .retain(|e| !matches!(e, egui::Event::Text(t) if *t == digit));
+            Some(n)
+        });
+        match number {
+            Some(n) if self.pdf_focus => self.switch_pdf(n),
+            Some(n) => self.switch_tab(n),
+            None => {}
         }
         if open_folder {
             self.pick_vault(ctx);

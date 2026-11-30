@@ -53,6 +53,7 @@ All of them are listed in Help (? in the sidebar).
 | Ctrl+F / Alt+Space | Find in this note (Enter / Shift+Enter: next / previous, Esc) |
 | Ctrl+T / Ctrl+W | New tab / close tab |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
+| Alt+1 … Alt+9 | Go to that tab: a PDF's with the mouse on the PDFs, a note's elsewhere or after typing |
 | Alt+← / Alt+→ | Back / forward |
 | Ctrl+\\ | Show / hide sidebar |
 | Ctrl+P | Show / hide PDFs (Source popup if none is open) |

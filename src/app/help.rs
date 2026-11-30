@@ -45,6 +45,10 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Ctrl+T / Ctrl+W", "New tab / close tab"),
             ("Ctrl+Tab / Ctrl+Shift+Tab", "Next / previous tab"),
+            (
+                "Alt+1 … Alt+9",
+                "Go to that tab (of the PDFs with the mouse on them)",
+            ),
             ("Alt+← / Alt+→", "Back / forward"),
             ("Middle-click a tab", "Close it"),
             ("Ctrl+scroll over a PDF", "Zoom it"),
