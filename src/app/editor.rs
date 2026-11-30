@@ -18,9 +18,9 @@ impl Notefy {
             mark_bg: p.link.gamma_multiply(0.25),
             size: 16.0,
             char_w: ctx.fonts_mut(|f| f.glyph_width(&FontId::proportional(16.0), '0')),
-            ascent: ctx.fonts_mut(|f| {
+            baseline: ctx.fonts_mut(|f| {
                 let g = f.layout_no_wrap("x".into(), FontId::proportional(16.0), p.text);
-                g.rows[0].glyphs[0].pos.y / 16.0
+                (g.rows[0].glyphs[0].pos.y - g.rows[0].height() / 2.0) / 16.0
             }),
             math: crate::math::Math {
                 ctx: ctx.clone(),
@@ -814,7 +814,7 @@ fn draw_formulas(ui: &egui::Ui, galley: &egui::Galley, pos: egui::Pos2, th: &liv
             egui::pos2(pos.x + (room - size.x) / 2.0, row.center().y - size.y / 2.0)
         } else {
             // text sits at the bottom of a row made taller by a formula
-            let baseline = row.bottom() - f.line_height + th.ascent * em;
+            let baseline = row.bottom() - f.line_height / 2.0 + th.baseline * em;
             let top = (baseline - f.formula.ascent * em).min(row.bottom() - size.y);
             egui::pos2(row.left() - f.gap, top)
         };
