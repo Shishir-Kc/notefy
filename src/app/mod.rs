@@ -460,7 +460,7 @@ impl Notefy {
         };
         if let Some(p) = &path {
             self.expand_to(p);
-            // pick up edits made through an editable share link
+            // pick up edits made on the web by way of an older version
             self.cloud(Job::Pull {
                 vault: self.vault.clone(),
                 path: p.clone(),

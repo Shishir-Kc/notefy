@@ -142,7 +142,6 @@ pub(crate) struct ShareInfo {
     pub(crate) id: String,
     /// Shared file relative to the vault (`/`-separated), or "" for the whole vault.
     pub(crate) path: String,
-    pub(crate) edit: bool,
     /// Unix seconds when the link stops working (0 = never).
     pub(crate) expires: u64,
     /// Access code ("" = anyone with the link).
@@ -161,7 +160,7 @@ pub(crate) enum Job {
         vault: PathBuf,
         path: PathBuf,
     },
-    /// Check a note for edits made through an editable share link.
+    /// Check a note for edits made on the web, which older versions allowed.
     Pull {
         vault: PathBuf,
         path: PathBuf,
@@ -170,7 +169,6 @@ pub(crate) enum Job {
     Share {
         vault: PathBuf,
         path: Option<PathBuf>,
-        edit: bool,
         code: bool,
         /// Seconds until the link expires (0 = never).
         expires_in: u64,
@@ -302,7 +300,6 @@ impl Api {
             Job::Share {
                 vault,
                 path,
-                edit,
                 code,
                 expires_in,
             } => {
@@ -325,7 +322,7 @@ impl Api {
                     None => String::new(),
                 };
                 let body = serde_json::json!({
-                    "vault": vault_name(&vault), "path": rel, "edit": edit, "code": code, "expires_in": expires_in,
+                    "vault": vault_name(&vault), "path": rel, "code": code, "expires_in": expires_in,
                 });
                 let mut r = self.call_body(
                     self.agent
@@ -572,7 +569,6 @@ impl Api {
         Some(ShareInfo {
             url: format!("{}/{id}/", self.access.links),
             path: v["path"].as_str()?.into(),
-            edit: v["edit"].as_bool()?,
             code: v["code"].as_str()?.into(),
             expires: v["expires"].as_u64().unwrap_or(0),
             id,
