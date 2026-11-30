@@ -26,13 +26,16 @@
 		New-Item -ItemType Directory $dir -Force | Out-Null
 		Remove-Item "$dir\*.old" -Force -ErrorAction SilentlyContinue
 		Copy-Item "$tmp\out\logo.ico" $dir -Force
-		Copy-Item "$tmp\out\notefy.exe" "$dir\notefy.new" -Force
-		# a running exe can't be overwritten, but it can be renamed
-		$old = "$dir\$([Guid]::NewGuid()).old"
-		if (Test-Path "$dir\notefy.exe") { Move-Item "$dir\notefy.exe" $old }
-		try { Move-Item "$dir\notefy.new" "$dir\notefy.exe" } catch {
-			if (Test-Path $old) { Move-Item $old "$dir\notefy.exe" }
-			throw
+		# the Visual C++ runtime first: a newer one still runs the old exe, not the other way round
+		foreach ($name in @(Get-ChildItem "$tmp\out\*.dll" | ForEach-Object { $_.Name }) + 'notefy.exe') {
+			Copy-Item "$tmp\out\$name" "$dir\$name.new" -Force
+			# a file in use can't be overwritten, but it can be renamed
+			$old = "$dir\$([Guid]::NewGuid()).old"
+			if (Test-Path "$dir\$name") { Move-Item "$dir\$name" $old }
+			try { Move-Item "$dir\$name.new" "$dir\$name" } catch {
+				if (Test-Path $old) { Move-Item $old "$dir\$name" }
+				throw
+			}
 		}
 
 		$menu = [Environment]::GetFolderPath('Programs')
@@ -42,9 +45,6 @@
 		$link.IconLocation = "$dir\logo.ico"
 		$link.Save()
 
-		if (-not (Test-Path "$env:SystemRoot\System32\vcruntime140_1.dll")) {
-			Write-Warning 'Notefy also needs the Microsoft Visual C++ runtime: https://aka.ms/vs/17/release/vc_redist.x64.exe'
-		}
 		Write-Host 'Notefy is installed. Start it from the Start menu.'
 	} finally {
 		Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
