@@ -81,17 +81,20 @@ impl Notefy {
                 .size(13.5)
                 .color(p.text);
             let tip = format!("{}\nClick to open another folder", self.vault.display());
-            if ui
-                .add(egui::Button::new(label).frame(false))
-                .on_hover_text(tip)
-                .clicked()
-            {
-                self.pick_vault();
-            }
+            // refresh first, so a long vault name gives way to it
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if icon_button(ui, icon::REFRESH, "Rescan folder", false).clicked() {
                     self.refresh();
                 }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    if ui
+                        .add(egui::Button::new(label).frame(false).truncate())
+                        .on_hover_text(tip)
+                        .clicked()
+                    {
+                        self.pick_vault();
+                    }
+                });
             });
         });
     }
