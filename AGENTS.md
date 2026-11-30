@@ -55,7 +55,7 @@ Keep that pattern: new UI piece → new file in `src/app/`, methods on `Notefy`.
   drift. The `layout_preserves_text` test guards this; extend it when adding syntax.
 - **Reveal rules:** line markers (`#`, `>`, …) show on the cursor's line (`reveal`); inline ones
   (bold, code, links, math…) only when the cursor/selection touches them (`cursor`, bytes). Clicking a collapsed link opens
-  it; clicking one the cursor is already in just edits it (`editor()` click handler).
+  it (judged at the press, which moves the cursor there); clicking one the cursor was already in just edits it (`editor()` click handler).
   Reading mode (`Tab::reading`) disables both reveals and hands the `TextEdit` a `&str`
   (read-only buffer), so clicks still give a cursor for link hit-testing.
 - **Char vs byte offsets:** egui cursors are char indices, Rust string slicing is bytes.

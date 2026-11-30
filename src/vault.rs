@@ -93,11 +93,71 @@ pub(crate) fn is_pdf_link(target: &str) -> bool {
     !target.contains("://") && is_pdf(Path::new(link_path(target)))
 }
 
+fn is_md(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("md"))
+}
+
+/// Does a `[text](target)` link point to a note file (not one on the web)?
+pub(crate) fn is_note_link(target: &str) -> bool {
+    !target.contains("://") && is_md(Path::new(link_path(target)))
+}
+
+/// The note a `[text](target)` link in a note in `dir` means, existing or not. `None` = it
+/// can't be one (outside the vault, hidden, …).
+pub(crate) fn linked_note(vault: &Path, dir: &Path, target: &str) -> Option<PathBuf> {
+    let raw = link_path(target);
+    let decoded = percent_decode(raw);
+    let bases = [dir.join(raw), dir.join(&decoded), vault.join(&decoded)];
+    let found = bases
+        .iter()
+        .filter_map(|p| inside(vault, p))
+        .find(|p| p.is_file());
+    found.or_else(|| inside(vault, &dir.join(&decoded)))
+}
+
+/// Where a missing `[[target]]` linked from a note in `dir` is created: next to that note, or
+/// in the folder it names (those start at the vault, see `find_note`).
+pub(crate) fn new_note_path(vault: &Path, dir: &Path, target: &str) -> Option<PathBuf> {
+    let t = target.trim().trim_end_matches(".md").trim_end();
+    let base = if t.contains('/') { vault } else { dir };
+    inside(vault, &base.join(format!("{t}.md")))
+}
+
+/// `path` as in the file tree, if a note can be shown there.
+fn inside(vault: &Path, path: &Path) -> Option<PathBuf> {
+    let path = tidy(path);
+    let rel = path.strip_prefix(tidy(vault)).ok()?;
+    let shown = |c: std::path::Component| match c {
+        std::path::Component::Normal(n) => {
+            let n = n.to_string_lossy();
+            !n.starts_with('.') && !n.contains('\\')
+        }
+        _ => false,
+    };
+    (is_md(rel) && rel.components().all(shown)).then(|| vault.join(rel))
+}
+
+/// Make an empty note and its folders; one that is there already is left alone.
+pub(crate) fn create_note(path: &Path) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+    {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        other => other.map(drop),
+    }
+}
+
 /// A link target without `<>` and `#page=2`.
 fn link_path(target: &str) -> &str {
     let t = target.trim().trim_start_matches('<').trim_end_matches('>');
     match t.rsplit_once('#') {
-        Some((file, _)) if is_pdf(Path::new(file)) => file,
+        Some((file, _)) if is_pdf(Path::new(file)) || is_md(Path::new(file)) => file,
         _ => t,
     }
 }
@@ -486,6 +546,52 @@ mod tests {
         wait().unwrap();
         *vault.lock().unwrap() = v.join("sub"); // another vault
         wait().unwrap();
+        fs::remove_dir_all(&v).unwrap();
+    }
+
+    #[test]
+    fn missing_notes_go_next_to_the_linking_one() {
+        let v = std::env::temp_dir().join(format!("notefy-newnote-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&v);
+        let dir = v.join("sub");
+        fs::create_dir_all(&dir).unwrap();
+        let new = |t: &str| new_note_path(&v, &dir, t);
+        assert_eq!(new("New ü"), Some(dir.join("New ü.md")));
+        assert_eq!(new(" New.md "), Some(dir.join("New.md")));
+        assert_eq!(new("v1.2"), Some(dir.join("v1.2.md")));
+        assert_eq!(new("other/New"), Some(v.join("other/New.md"))); // like find_note
+        for bad in [
+            "",
+            ".md",
+            "../../x",
+            "/etc/x",
+            "a/../../x",
+            ".hidden",
+            ".git/x",
+            "a\\b",
+        ] {
+            assert_eq!(new(bad), None, "{bad}");
+        }
+
+        fs::write(v.join("top.md"), "").unwrap();
+        fs::write(dir.join("has%20it.md"), "").unwrap();
+        let linked = |t: &str| linked_note(&v, &dir, t);
+        assert_eq!(linked("New%20one.md"), Some(dir.join("New one.md")));
+        assert_eq!(
+            linked("<deep/New one.md>"),
+            Some(dir.join("deep/New one.md"))
+        );
+        assert_eq!(linked("../top.md#part"), Some(v.join("top.md")));
+        assert_eq!(linked("top.md"), Some(v.join("top.md"))); // there, from the vault
+        assert_eq!(linked("has%20it.md"), Some(dir.join("has%20it.md"))); // literal name wins
+        assert_eq!(linked("../../x.md"), None);
+        assert!(is_note_link("a.md#x") && !is_note_link("https://a/b.md") && !is_note_link("a"));
+
+        let note = dir.join("deep/n.md");
+        create_note(&note).unwrap();
+        fs::write(&note, "text").unwrap();
+        create_note(&note).unwrap(); // never over a file
+        assert_eq!(fs::read_to_string(&note).unwrap(), "text");
         fs::remove_dir_all(&v).unwrap();
     }
 

@@ -156,6 +156,12 @@ impl Notefy {
         };
         let mut preview = None;
         let mut pdf_link = None;
+        // the cursor beside a link (just typed) isn't in it
+        let in_link = |span: &std::ops::Range<usize>| {
+            sel_bytes
+                .as_ref()
+                .is_some_and(|s| s.start < span.end && s.end > span.start)
+        };
 
         let tables = live::tables(&self.buffer, theme.char_w);
         // Enter inside a cell would split the row and break the table
@@ -293,7 +299,7 @@ impl Notefy {
                         self.buffer.replace_range(at..at + 1, mark);
                         self.dirty = true;
                         self.last_edit = Instant::now();
-                        let st = before.unwrap_or_default();
+                        let st = before.clone().unwrap_or_default();
                         st.clone().store(ui.ctx(), id);
                         self.check_hold = Some(st);
                     }
@@ -319,40 +325,51 @@ impl Notefy {
                         let c = out.galley.cursor_from_pos(pos - out.galley_pos);
                         let byte = char_to_byte(&self.buffer, c.index.0);
                         if let Some((_, span)) = live::link_at(&self.buffer, byte)
-                            && !sel_bytes
-                                .as_ref()
-                                .is_some_and(|s| s.start <= span.end && s.end >= span.start)
+                            && byte < span.end
+                            && !in_link(&span)
                         {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
                     }
-                    // Links: click opens a [[note]] in a new tab, Ctrl+click previews it
-                    // (or opens a [url] in the browser). A click on a link the cursor is
-                    // already in (shown expanded for editing) just moves the cursor.
+                    // Links: click opens a [[note]], [note](a.md) or PDF, Ctrl+click previews a
+                    // [[note]] (or opens a [url] in the browser). A click on a link the cursor
+                    // was already in (shown expanded for editing) just moves the cursor.
+                    let ctrl = ui.input(|i| i.modifiers.command);
+                    if r.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
+                        self.pressed_link = r.interact_pointer_pos().and_then(|pos| {
+                            let c = out.galley.cursor_from_pos(pos - out.galley_pos);
+                            let byte = char_to_byte(&self.buffer, c.index.0);
+                            let (hit, span) = live::link_at(&self.buffer, byte)?;
+                            // past its end is the empty rest of the row
+                            let on = byte < span.end && (ctrl || !in_link(&span));
+                            on.then(|| (hit, before.unwrap_or_default()))
+                        });
+                    }
                     if r.clicked()
-                        && let Some(c) = out.cursor_range
+                        && let Some((hit, state)) = self.pressed_link.take()
                     {
-                        let ctrl = ui.input(|i| i.modifiers.command);
-                        let byte = char_to_byte(&self.buffer, c.primary.index.0);
-                        if let Some((hit, span)) = live::link_at(&self.buffer, byte) {
-                            let editing = sel_bytes
-                                .as_ref()
-                                .is_some_and(|s| s.start <= span.end && s.end >= span.start);
-                            match hit {
-                                live::LinkHit::Wiki(t) | live::LinkHit::Url(t)
-                                    if is_pdf_link(&t) =>
-                                {
-                                    if ctrl || !editing {
-                                        pdf_link = Some(t);
-                                    }
-                                }
-                                live::LinkHit::Wiki(t) if ctrl => preview = Some(t),
-                                live::LinkHit::Wiki(t) if !editing => self.pending_link = Some(t),
-                                live::LinkHit::Url(u) if ctrl => {
-                                    ui.ctx().open_url(egui::OpenUrl::new_tab(u))
-                                }
-                                _ => {}
+                        let mut follow = true;
+                        match hit {
+                            live::LinkHit::Wiki(t) | live::LinkHit::Url(t) if is_pdf_link(&t) => {
+                                pdf_link = Some(t);
                             }
+                            live::LinkHit::Wiki(t) if ctrl => preview = Some(t),
+                            live::LinkHit::Wiki(t) => self.pending_link = Some((t, true)),
+                            live::LinkHit::Url(t) if is_note_link(&t) => {
+                                self.pending_link = Some((t, false));
+                            }
+                            live::LinkHit::Url(u) if ctrl => {
+                                ui.ctx().open_url(egui::OpenUrl::new_tab(u))
+                            }
+                            live::LinkHit::Url(_) => follow = false,
+                        }
+                        // back out of the link, else the next click on it would be an edit
+                        if follow && let Some(note) = &self.current {
+                            match state.cursor.char_range() {
+                                Some(c) => self.cursors.insert(note.clone(), c),
+                                None => self.cursors.remove(note),
+                            };
+                            state.store(ui.ctx(), id);
                         }
                     }
 
@@ -464,8 +481,8 @@ impl Notefy {
         if let Some(t) = pdf_link {
             self.open_pdf_link(&ctx, &t);
         }
-        if let Some(t) = self.pending_link.take() {
-            self.open_wikilink(&t);
+        if let Some((t, wiki)) = self.pending_link.take() {
+            self.open_note_link(&t, wiki);
         }
     }
 
@@ -930,5 +947,106 @@ mod tests {
         assert!(!focused());
         app.dirty = false;
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clicking_links_opens_or_creates_notes() {
+        use egui::{Event as E, Modifiers, PointerButton, pos2, vec2};
+        let root = std::env::temp_dir().join(format!("notefy-click-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("sub")).unwrap();
+        let a = root.join("sub/a.md");
+        let text = "first\n\n[[New one]]\n\n[text](Other%20one.md)\n";
+        fs::write(&a, text).unwrap();
+        let mut app = Notefy::with_vault(root.clone());
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let run = |app: &mut Notefy, events: Vec<E>| {
+            let size = vec2(800.0, 600.0);
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| app.editor(ui));
+            out.textures_delta.clear(); // egui panics on unhandled ones
+            out.platform_output.cursor_icon
+        };
+        // press and release in frames of their own, like a real mouse
+        let click = |app: &mut Notefy, pos| {
+            let button = |pressed| E::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            run(app, vec![E::PointerMoved(pos)]);
+            run(app, vec![button(true)]);
+            run(app, vec![]);
+            run(app, vec![button(false)]);
+            for _ in 0..60 {
+                run(app, vec![]); // so the next one is no double click
+            }
+        };
+        let put_cursor = |app: &mut Notefy, at: usize| {
+            ctx.memory_mut(|m| m.request_focus(editor_id()));
+            let mut st =
+                egui::text_edit::TextEditState::load(&ctx, editor_id()).unwrap_or_default();
+            let range = CCursorRange::one(CCursor::new(at));
+            st.cursor.set_char_range(Some(range));
+            st.store(&ctx, editor_id());
+            run(app, vec![]);
+            run(app, vec![]);
+        };
+        for _ in 0..5 {
+            run(&mut app, vec![]);
+        }
+        // the rows the hand cursor shows up on
+        let mut rows = vec![];
+        for y in (60..400).step_by(4) {
+            let y = y as f32;
+            let hand = run(&mut app, vec![E::PointerMoved(pos2(80.0, y))]);
+            if hand == egui::CursorIcon::PointingHand && rows.last().is_none_or(|l| y - l > 30.0) {
+                rows.push(y);
+            }
+        }
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        let (wiki, md) = (pos2(80.0, rows[0] + 8.0), pos2(60.0, rows[1] + 8.0));
+
+        // the empty space right of a link, and a link being edited: no note
+        click(&mut app, pos2(600.0, wiki.y));
+        put_cursor(&mut app, 11);
+        click(&mut app, wiki);
+        assert_eq!(app.current.as_ref(), Some(&a));
+        assert!(!root.join("sub/New one.md").exists());
+
+        // just typed: the cursor is right behind it
+        let end = text.find("]]").unwrap() + 2;
+        put_cursor(&mut app, end);
+        click(&mut app, wiki);
+        let new = root.join("sub/New one.md"); // next to a.md
+        assert_eq!(app.current.as_ref(), Some(&new));
+        assert!(new.exists() && !root.join("New one.md").exists());
+
+        // again, now from a cursor elsewhere, and once more right after: it opens every time
+        fs::write(&new, "kept").unwrap();
+        for _ in 0..2 {
+            app.open_new_tab(a.clone());
+            put_cursor(&mut app, 0);
+            click(&mut app, wiki);
+            assert_eq!(app.current.as_ref(), Some(&new));
+            app.open_new_tab(a.clone());
+            run(&mut app, vec![]);
+            click(&mut app, wiki);
+            assert_eq!(app.current.as_ref(), Some(&new));
+        }
+        assert_eq!(fs::read_to_string(&new).unwrap(), "kept");
+
+        app.open_new_tab(a.clone());
+        put_cursor(&mut app, 0);
+        click(&mut app, md);
+        assert_eq!(app.current, Some(root.join("sub/Other one.md")));
+        assert_eq!(fs::read_to_string(&a).unwrap(), text);
+        fs::remove_dir_all(&root).unwrap();
     }
 }

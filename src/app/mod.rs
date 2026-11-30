@@ -95,8 +95,12 @@ pub(crate) struct Notefy {
     graph: Option<Graph>,
     /// When to start the background indexing after launch (`None` = started).
     index_at: Option<Instant>,
-    /// Wikilink clicked in the editor, opened in a new tab after the frame.
-    pending_link: Option<String>,
+    /// Note link clicked in the editor (and is it a `[[wikilink]]`?), opened in a new tab after
+    /// the frame.
+    pending_link: Option<(String, bool)>,
+    /// Link the mouse was pressed on and the editor's cursor before that: the press puts the
+    /// cursor into the link.
+    pressed_link: Option<(crate::live::LinkHit, egui::text_edit::TextEditState)>,
     /// Last cursor (or selection) in each note that was typed in.
     cursors: HashMap<PathBuf, egui::text::CCursorRange>,
     /// Note the editor's cursor currently belongs to.
@@ -243,6 +247,7 @@ impl Notefy {
             new_folder: None,
             pending_delete: None,
             pending_link: None,
+            pressed_link: None,
             cursors: HashMap::new(),
             cursor_note: None,
             typing: false,
@@ -658,15 +663,27 @@ impl Notefy {
         find_note(&self.notes, target).map(|n| n.path.clone())
     }
 
-    /// Open the linked note in a new tab, creating it if missing.
-    pub(crate) fn open_wikilink(&mut self, target: &str) {
-        let path = self.find_note(target).unwrap_or_else(|| {
-            let target = target.trim().trim_end_matches(".md");
-            let p = self.vault.join(format!("{target}.md"));
-            let _ = fs::write(&p, "");
+    /// Open the note a `[[target]]` or `[text](target.md)` link in the open note means in a new
+    /// tab, creating it if missing.
+    pub(crate) fn open_note_link(&mut self, target: &str, wiki: bool) {
+        let (vault, dir) = (&self.vault, self.base_dir());
+        let path = if wiki {
+            self.find_note(target)
+                .or_else(|| new_note_path(vault, &dir, target))
+        } else {
+            linked_note(vault, &dir, target)
+        };
+        let Some(path) = path else {
+            self.flash(format!("Can't make a note named \"{target}\""));
+            return;
+        };
+        if !path.exists() {
+            if let Err(e) = create_note(&path) {
+                self.flash(format!("Can't create note: {e}"));
+                return;
+            }
             self.refresh();
-            p
-        });
+        }
         self.open_new_tab(path);
     }
 

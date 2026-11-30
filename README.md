@@ -35,7 +35,7 @@ cargo run --release -- ~/notes # or point it at any folder
 - **Tabs**: each tab has its own back/forward history; `+` opens an empty tab; middle-click or × closes
 - **Live preview editor**: Markdown is styled in place as you type; line markers (`#`, `>`) only show on the line you are editing, inline ones (`**`, links, math) only where the cursor is
 - **Math**: LaTeX between `$…$` (in text) or `$$…$$` (own lines), typeset in place; click a formula to edit it. ⋯ → Insert math expression searches 1,000+ expressions (or takes your own LaTeX); Help (? in the sidebar) documents them
-- `[[Wiki links]]`: type `[[` for note suggestions (↑↓, Enter/Tab, Esc); click a link to open it in a new tab (creates it if missing), Ctrl+click to preview it; Ctrl+click `[text](url)` opens the browser
+- `[[Wiki links]]`: type `[[` for note suggestions (↑↓, Enter/Tab, Esc); click a link to open it in a new tab (a missing note is created next to the one linking it; `[[Folder/Note]]` starts at the vault), `[text](note.md)` does the same, Ctrl+click to preview it; Ctrl+click `[text](url)` opens the browser
 - **Reading mode** (book icon above a note, Ctrl+E, per tab): the note is read-only and fully rendered; clicking any link opens it in a new tab, Ctrl+click previews it
 - **PDFs**: the Source popup (PDF icon in the sidebar) copies them into `Source/` and finds them by name, as does Ctrl+Space; click one, or a `[[file.pdf]]` / `[text](file.pdf)` link, to read it beside the note, each PDF in a tab of its own; drag the edge to resize, Ctrl+scroll to zoom, right-drag to move, left-drag and Ctrl+C to copy text
 - **Bookmarks**: bookmark icon above a note; listed in the sidebar's bookmarks view
