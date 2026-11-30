@@ -5,6 +5,7 @@ mod app;
 mod cloud;
 mod config;
 mod live;
+mod math;
 mod semantic;
 mod theme;
 mod vault;

@@ -28,6 +28,7 @@ cargo clippy           # keep it warning-free
 | `src/app/dialogs.rs` | Ctrl+Space search modal, delete confirmation, "New folder" prompt. |
 | `src/app/widgets.rs` | Shared widgets: `icon_button`, `truncated` labels. |
 | `src/live.rs` | Markdown → styled `LayoutJob` (no egui widgets), link detection (`link_at`, `link_query`). Pure functions, well tested. |
+| `src/math.rs` | LaTeX formulas (`$…$`, `$$…$$`) → cached textures via RaTeX. `live.rs` hides the source and leaves a gap, `editor.rs` (`draw_formulas`) paints over it. |
 | `src/vault.rs` | Disk side: `scan_dir` (tree + note list), `move_path`, `search_notes`. No UI. |
 | `src/cloud.rs` | Worker thread talking to `backend/`: uploads on save/rename/move/delete, pulls web edits on open, share-link API. Off unless `~/.config/notefy/cloud` (URL, token) exists. No UI. |
 | `src/semantic.rs` | Meaning-based search: EmbeddingGemma (via `fastembed`) on a worker thread, index saved to `<vault>/.notefy/embeddings.bin`. No UI. |
@@ -57,6 +58,7 @@ Keep that pattern: new UI piece → new file in `src/app/`, methods on `Notefy`.
   the content (`max_height(h).min_scrolled_height(h)`), like `search_popup` does.
 - **Never block the UI thread** (file pickers, network): the desktop reports the app as not
   responding. Pickers go through `pick`/`picked`.
+- **Don't call `live::layout` inside `fonts_mut`**: it may typeset formulas, which deadlocks.
 - **Never mutate `self` while a borrow from a UI closure is live** — collect the action
   (e.g. `pending_link`, `chosen`, `to_open`) and apply it after the closure.
 - **Tabs:** `tabs` is never empty and `current == tabs[active].path`. Only `load()` changes

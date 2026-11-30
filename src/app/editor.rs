@@ -18,6 +18,14 @@ impl Notefy {
             mark_bg: p.link.gamma_multiply(0.25),
             size: 16.0,
             char_w: ctx.fonts_mut(|f| f.glyph_width(&FontId::proportional(16.0), '0')),
+            ascent: ctx.fonts_mut(|f| {
+                let g = f.layout_no_wrap("x".into(), FontId::proportional(16.0), p.text);
+                g.rows[0].glyphs[0].pos.y / 16.0
+            }),
+            math: crate::math::Math {
+                ctx: ctx.clone(),
+                cache: self.formulas.clone(),
+            },
         }
     }
 
@@ -201,6 +209,7 @@ impl Notefy {
                     if !tables.is_empty() {
                         draw_table_grids(ui, &out, &tables, p.border);
                     }
+                    draw_formulas(ui, &out.galley, out.galley_pos, &theme);
                     let boxes = draw_checkboxes(ui, &out, &self.buffer, &reveal, &theme, p.bg);
                     let r = &out.response.response;
                     // clicking a checkbox ticks it; the cursor stays put so the line stays rendered
@@ -623,7 +632,8 @@ impl Notefy {
                             .max_height(h)
                             .min_scrolled_height(h)
                             .show(ui, |ui| {
-                                ui.label(galley);
+                                let r = ui.label(galley.clone());
+                                draw_formulas(ui, &galley, r.rect.min, &theme);
                             });
                     });
             });
@@ -719,6 +729,32 @@ fn draw_checkboxes(
         boxes.push((b.expand(3.0), ch));
     }
     boxes
+}
+
+/// Paint the math formulas over the gaps `live::layout` left for them.
+fn draw_formulas(ui: &egui::Ui, galley: &egui::Galley, pos: egui::Pos2, th: &live::Theme) {
+    for f in live::formulas(&galley.job, th) {
+        let row = galley
+            .pos_from_cursor(egui::text::CCursor::new(f.at))
+            .translate(pos.to_vec2());
+        let em = f.width / f.formula.size.x;
+        let size = f.formula.size * em;
+        let min = if f.block {
+            let room = galley.job.wrap.max_width;
+            egui::pos2(pos.x + (room - size.x) / 2.0, row.center().y - size.y / 2.0)
+        } else {
+            // text sits at the bottom of a row made taller by a formula
+            let baseline = row.bottom() - f.line_height + th.ascent * em;
+            let top = (baseline - f.formula.ascent * em).min(row.bottom() - size.y);
+            egui::pos2(row.left() - f.gap, top)
+        };
+        ui.painter().image(
+            f.formula.texture.id(),
+            egui::Rect::from_min_size(min, size),
+            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+            th.text,
+        );
+    }
 }
 
 pub(crate) fn char_to_byte(s: &str, c: usize) -> usize {

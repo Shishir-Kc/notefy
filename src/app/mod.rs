@@ -75,6 +75,8 @@ pub(crate) struct Notefy {
     find_scroll: bool,
     /// Background embedding model for meaning-based search results.
     semantic: Semantic,
+    /// Typeset math formulas.
+    formulas: crate::math::Cache,
     /// Link graph shown instead of the editor (`None` = closed; opening a note closes it).
     graph: Option<Graph>,
     /// When to start the background indexing after launch (`None` = started).
@@ -197,6 +199,7 @@ impl Notefy {
             find: None,
             find_scroll: false,
             semantic: Semantic::new(),
+            formulas: Default::default(),
             index_at: None,
             graph: None,
             skip_delete_confirm: config_file("skip_delete_confirm").exists(),
@@ -896,7 +899,7 @@ const WELCOME: &str = r#"A tiny, fast, **Markdown-first** notes app written in R
 ## Links
 Link notes Obsidian-style: type `[[` to pick a note, e.g. [[Ideas]]. **Click** it to open it in a new tab, **Ctrl+click** to preview.
 
-Markdown renders *live* as you type: **bold**, *italic*, `code`, ~~strike~~, ==highlight==.
+Markdown renders *live* as you type: **bold**, *italic*, `code`, ~~strike~~, ==highlight==, math $e^{i\pi} + 1 = 0$.
 
 - [ ] a task
 - [x] a done task

@@ -8,6 +8,11 @@ eframe = "0.37.0"
 # only the text-embedding parts; fancy-regex keeps the tokenizer pure Rust
 fastembed = { version = "7.8.0", default-features = false, features = ["onnx", "ort-download-binaries-native-tls", "hf-hub-native-tls", "fancy-regex"] }
 rfd = "0.18.0"
+# LaTeX formulas (pure Rust KaTeX port, its fonts built in)
+ratex-layout = "0.1.16"
+ratex-parser = "0.1.16"
+ratex-render = { version = "0.1.16", features = ["embed-fonts"] }
+ratex-types = "0.1.16"
 # cloud sync + share links; both already built for fastembed's model download
 serde_json = "1"
 ureq = "3"
