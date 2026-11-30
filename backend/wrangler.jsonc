@@ -10,11 +10,11 @@
 	},
 	// The share viewer uses the app's bundled fonts, served as static files (e.g. /JetBrainsMonoNerdFont-Regular.ttf).
 	"assets": { "directory": "../assets" },
+	// Invitation codes and users (hashes only). Wrangler creates the database on first deploy.
+	"d1_databases": [{ "binding": "DB", "database_name": "notefy", "migrations_dir": "migrations" }],
+	// Guessing invitation codes: 10 tries a minute per address.
+	"ratelimits": [{ "name": "INVITE_LIMIT", "namespace_id": "4701", "simple": { "limit": 10, "period": 60 } }],
 	// Share-link records. Wrangler creates the namespace on first deploy.
-	"kv_namespaces": [{ "binding": "SHARES" }],
-	// Fill these in. Secrets (B2_KEY_ID, B2_APP_KEY, API_TOKEN) go in via `npx wrangler secret put`, see .dev.vars.example.
-	"vars": {
-		"B2_ENDPOINT": "https://s3.us-west-004.backblazeb2.com",
-		"B2_BUCKET": "notefy"
-	}
+	"kv_namespaces": [{ "binding": "SHARES" }]
+	// The B2 settings are secrets: put them in dev.env, then `npm run keys` (see .dev.vars.example).
 }

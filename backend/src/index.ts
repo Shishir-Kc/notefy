@@ -1,7 +1,8 @@
-//! Notefy cloud backend: a Worker that stores vault files in Backblaze B2, keyed by their path inside the vault,
+//! Notefy cloud backend: a Worker that stores vault files in Backblaze B2, keyed by user and path inside the vault,
 //! and serves share links (see share.ts).
 //!
-//! App routes need `Authorization: Bearer <API_TOKEN>`:
+//! Public: POST /invite {code}      swaps an invitation code for a personal token (see auth.ts)
+//! App routes need `Authorization: Bearer <token>` and only reach that user's files and links:
 //!   PUT    /files/<vault>/<path>   upload (Content-Length required; `x-mtime` = local file time;
 //!                                  409 if the file has web edits the app hasn't seen, unless `x-force: 1`)
 //!   GET    /files/<vault>/<path>   download (`x-amz-meta-src: web` = edited in the browser)
@@ -9,7 +10,8 @@
 //!   GET    /files/<vault>/<dir>/   JSON array of every key under that folder (recursive)
 //!   POST /shares, GET /shares?vault=, DELETE /shares/<id>   manage share links
 //! Public: GET/POST /s/<id>/...     the share viewer
-import { bucket, sameSecret, toKey } from "./b2.ts";
+import { authorize, invite } from "./auth.ts";
+import { bucket, toKey } from "./b2.ts";
 import { shares, viewer } from "./share.ts";
 
 /** Logs a B2 error and passes its status (and XML error body) back to the client. */
@@ -18,15 +20,16 @@ function fail(r: Response, op: string, key: string): Response {
 	return new Response(r.body, { status: r.status });
 }
 
-async function files(request: Request, env: Env, pathname: string): Promise<Response> {
+async function files(request: Request, env: Env, user: string, pathname: string): Promise<Response> {
 	const target = toKey(pathname);
 	if (!target) return new Response("bad path", { status: 400 });
 	const b2 = bucket(env);
 	if (target.list) {
 		if (request.method !== "GET") return new Response("method not allowed", { status: 405 });
-		return Response.json(await b2.list(target.key));
+		const keys = await b2.list(`${user}/${target.key}`);
+		return Response.json(keys.map((k) => k.slice(user.length + 1)));
 	}
-	const { key } = target;
+	const key = `${user}/${target.key}`;
 	switch (request.method) {
 		case "GET": {
 			const r = await b2.get(key);
@@ -60,10 +63,11 @@ export default {
 		const url = new URL(request.url);
 		try {
 			if (url.pathname.startsWith("/s/")) return await viewer(request, env, url);
-			const given = request.headers.get("authorization")?.replace(/^Bearer /, "") ?? "";
-			if (!env.API_TOKEN || !(await sameSecret(given, env.API_TOKEN))) return new Response("unauthorized", { status: 401 });
-			if (url.pathname === "/shares" || url.pathname.startsWith("/shares/")) return await shares(request, env, url);
-			return await files(request, env, url.pathname);
+			if (url.pathname === "/invite") return await invite(request, env, url);
+			const user = await authorize(request, env.DB);
+			if (!user) return new Response("unauthorized", { status: 401 });
+			if (url.pathname === "/shares" || url.pathname.startsWith("/shares/")) return await shares(request, env, user, url);
+			return await files(request, env, user, url.pathname);
 		} catch (e) {
 			console.error(JSON.stringify({ path: url.pathname, error: String(e) }));
 			return new Response("storage error", { status: 502 });

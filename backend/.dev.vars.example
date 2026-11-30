@@ -1,4 +1,6 @@
-# Copy to .dev.vars for `npm run dev`; in production set each with `npx wrangler secret put <NAME>`.
+# Copy to dev.env, fill in, then `npm run keys` uploads them to the deployed Worker.
+# From Backblaze: the bucket's endpoint with https:// in front, its name, and an application key for it.
+B2_ENDPOINT=https://s3.us-west-004.backblazeb2.com
+B2_BUCKET=
 B2_KEY_ID=
 B2_APP_KEY=
-API_TOKEN=
