@@ -1,3 +1,5 @@
+<img src="assets/logo.png" width="96" alt="Notefy logo">
+
 # Notefy
 
 A fast, Obsidian-inspired Markdown notes app written in Rust (egui/eframe).

@@ -26,11 +26,14 @@ fn main() -> eframe::Result {
             let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
             PathBuf::from(home).join("Notefy")
         });
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/logo.png"))
+        .expect("bundled logo is a valid PNG");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1100.0, 720.0])
             .with_min_inner_size([400.0, 400.0])
-            .with_title("Notefy"),
+            .with_title("Notefy")
+            .with_icon(icon),
         ..Default::default()
     };
     eframe::run_native(
