@@ -39,6 +39,7 @@ cargo run --release -- ~/notes # or point it at any folder
 - **Reading mode** (book icon above a note, Ctrl+E, per tab): the note is read-only and fully rendered; clicking any link opens it in a new tab, Ctrl+click previews it
 - **PDFs**: the Source popup (PDF icon in the sidebar) copies them into `Source/` and finds them by name, as does Ctrl+Space; click one, or a `[[file.pdf]]` / `[text](file.pdf)` link, to read it beside the note, each PDF in a tab of its own; drag the edge to resize, Ctrl+scroll to zoom, right-drag to move, left-drag and Ctrl+C to copy text
 - **Websites**: click a `[text](https://…)` link to use that page beside the note, in a tab next to the PDFs; the tab stays on it, other links don't open. Ctrl+click opens your own browser. Needs Chromium, Chrome, Brave, Edge or Vivaldi on Linux (run without a window, with a profile of its own in `~/.local/share/notefy`); elsewhere links open in your browser
+- **Downloads** (sidebar, needs an invitation code): paste a share link to get its notes in `Downloads/`; edit them freely, send an edit for review, and the owner accepts or rejects it there
 - **Bookmarks**: bookmark icon above a note; listed in the sidebar's bookmarks view
 - Autosave (1s idle); rename by editing the title (Enter or click away, Esc reverts)
 

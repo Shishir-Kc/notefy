@@ -125,7 +125,7 @@ pub(crate) fn new_note_path(vault: &Path, dir: &Path, target: &str) -> Option<Pa
 }
 
 /// `path` as in the file tree, if a note can be shown there.
-fn inside(vault: &Path, path: &Path) -> Option<PathBuf> {
+pub(crate) fn inside(vault: &Path, path: &Path) -> Option<PathBuf> {
     let path = tidy(path);
     let rel = path.strip_prefix(tidy(vault)).ok()?;
     let shown = |c: std::path::Component| match c {

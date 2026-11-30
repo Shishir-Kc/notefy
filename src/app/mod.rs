@@ -2,6 +2,7 @@
 //! UI pieces live in submodules, each adding methods to `Notefy`.
 
 mod dialogs;
+mod downloads;
 mod editor;
 mod find;
 mod graph;
@@ -131,6 +132,10 @@ pub(crate) struct Notefy {
     math_picker: Option<help::MathPicker>,
     /// Invitation code dialog (`Some` = open).
     invite: Option<invite::InviteDialog>,
+    /// Downloads dialog (`Some` = open).
+    downloads: Option<downloads::DownloadsDialog>,
+    /// Edits of this vault's notes sent by people who downloaded them.
+    reviews: Vec<crate::cloud::Review>,
     /// Source popup (`Some` = open).
     source: Option<source::SourceDialog>,
     /// PDFs and websites in the tabs to the right of the note (empty = pane closed) and the one
@@ -283,6 +288,8 @@ impl Notefy {
             help: None,
             math_picker: None,
             invite: None,
+            downloads: None,
+            reviews: vec![],
             source: None,
             pdfs: vec![],
             pdf_at: 0,
@@ -397,6 +404,9 @@ impl Notefy {
         self.active = 0;
         self.current = None;
         self.web_link = None;
+        self.downloads = None;
+        self.reviews.clear();
+        self.list_reviews();
         self.pdfs.clear();
         self.pdf_leaving = None;
         self.buffer.clear();
@@ -1074,6 +1084,7 @@ impl eframe::App for Notefy {
         self.source_dialog(&ctx);
         self.update_dialog(&ctx);
         self.share_dialog(&ctx);
+        self.downloads_dialog(&ctx);
         self.invite_dialog(&ctx);
         self.help_dialog(&ctx);
         self.math_picker(&ctx);

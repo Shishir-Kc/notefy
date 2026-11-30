@@ -25,7 +25,8 @@ cargo clippy           # keep it warning-free (two old `manual_strip` ones in li
 | `src/app/header.rs` | Tab strip (a note dropped on + opens in a new tab); nav bar (back/forward, breadcrumb, reading-mode and bookmark toggles, ⋯ menu with Insert image/table and Delete). |
 | `src/app/sidebar.rs` | View switcher (files/search/bookmarks), tree toolbar, file tree with drag-and-drop, bookmarks list, vault switcher with the version. |
 | `src/app/graph.rs` | Graph view of `[[links]]` (force layout, pan/zoom, click to open), drawn in place of the editor. |
-| `src/app/share.rs` | Share dialog (note or whole vault, link or access code, read-only or editable) and applying cloud events, incl. web edits (taken if our copy is unchanged, else saved as `<name> (web edit).md`). |
+| `src/app/share.rs` | Share dialog (note or whole vault, link or access code, read-only or editable) and applying cloud events, incl. edits (web edits, reviews; taken if our copy is unchanged, else saved as `<name> (web edit).md`). |
+| `src/app/downloads.rs` | Downloads dialog: copy a share link's notes to `<vault>/Downloads/`, send edits of them for review, accept/reject reviews of our notes (`take_edit` in `share.rs`). |
 | `src/app/source.rs` | Source popup: the vault's PDFs by name, adding one (copied to `<vault>/Source/`). PDFs are never in the file tree. |
 | `src/app/pdf_pane.rs` | PDF pane beside the note: tabs, scroll, zoom, right-drag, text selection; asks `pdf.rs` for one visible page at a time. |
 | `src/app/web_pane.rs` | Websites in the same pane (`Pane::Web`): draws the browser's pictures, forwards mouse and keys, keeps the tab on the linked page. |
@@ -91,6 +92,8 @@ Keep that pattern: new UI piece → new file in `src/app/`, methods on `Notefy`.
   `open_pdf`/`switch_pdf`/`close_pdf`/`remap_pdfs`. `PdfPane::offset` is the truth for scrolling, the
   `ScrollArea` is shared by the tabs (`fresh` restores it). Files are untrusted: all hayro calls run
   in `safely` on the worker.
+- **Downloaded notes** (a `.notefy-download` file in their folder, `cloud::download_of`) are never uploaded or shared
+  (`Api::push`); they only go to their owner as reviews.
 - **Websites:** pictures are acknowledged by the UI, which is what keeps the browser from sending more
   than is drawn; only the shown tab casts. Only `live::is_web_link` addresses are opened, and a tab
   never leaves its link's page: `going` (loads), `at` (history API, caches), new tabs closed in `browser.rs`. After a change:
