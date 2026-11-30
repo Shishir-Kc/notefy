@@ -95,6 +95,31 @@ pub(crate) fn install(tag: &str, mut on: impl FnMut(Step) -> bool) -> Result<(),
     }
 }
 
+/// Show a notification of the desktop. Blocks. If it can't be shown, nothing happens.
+pub(crate) fn notify(title: &str, text: &str) {
+    #[cfg(windows)]
+    let mut cmd = {
+        const SHOW: &str = "Add-Type -AssemblyName System.Windows.Forms, System.Drawing; \
+            $n = New-Object System.Windows.Forms.NotifyIcon; \
+            $n.Icon = [System.Drawing.SystemIcons]::Information; $n.Visible = $true; \
+            $n.ShowBalloonTip(8000, $env:NOTEFY_TITLE, $env:NOTEFY_TEXT, 'Info'); \
+            Start-Sleep 9; $n.Dispose()";
+        let mut c = Command::new("powershell.exe");
+        c.args(["-NoProfile", "-NonInteractive", "-Command", SHOW])
+            .env("NOTEFY_TITLE", title)
+            .env("NOTEFY_TEXT", text);
+        std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000); // CREATE_NO_WINDOW
+        c
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut c = Command::new("notify-send");
+        c.args(["--app-name=Notefy", "--icon=notefy", "--", title, text]);
+        c
+    };
+    let _ = cmd.output();
+}
+
 /// A new private folder, deleted when done.
 struct TempDir(PathBuf);
 
