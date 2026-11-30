@@ -26,6 +26,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Below this window width the sidebar hides itself.
+const NARROW: f32 = 620.0;
 /// How long a status message stays in the bottom-right corner.
 const STATUS_SECS: u64 = 4;
 /// Wait this long after launch before loading the embedding model, so the window shows first.
@@ -49,6 +51,10 @@ pub(crate) struct Notefy {
     /// Focus and select the inline title next frame (right after creating a note).
     focus_title: bool,
     sidebar_open: bool,
+    /// Window is under `NARROW` wide; crossing into it hides the sidebar.
+    narrow: bool,
+    /// The sidebar was hidden by going narrow, so widening brings it back.
+    auto_hidden: bool,
     side_view: SideView,
     /// File tree sorted Z→A instead of A→Z.
     sort_desc: bool,
@@ -158,6 +164,8 @@ impl Notefy {
             title_edit: String::new(),
             focus_title: false,
             sidebar_open: true,
+            narrow: false,
+            auto_hidden: false,
             side_view: SideView::Files,
             sort_desc: false,
             bookmarks: load_paths("bookmarks"),
@@ -693,11 +701,8 @@ impl Notefy {
             return;
         }
         let painter = ui.painter();
-        let galley = painter.layout_no_wrap(
-            parts.join("   ·   "),
-            egui::FontId::proportional(12.0),
-            p.muted,
-        );
+        let max_w = ui.max_rect().width() - 40.0;
+        let galley = widgets::truncated(ui, &parts.join("   ·   "), 12.0, p.muted, max_w);
         let rect = egui::Rect::from_min_size(
             ui.max_rect().right_bottom() - galley.size() - egui::vec2(20.0, 10.0),
             galley.size(),
@@ -746,13 +751,24 @@ impl eframe::App for Notefy {
             }
         }
 
+        // narrow window: give the note the room (the sidebar can still be opened by hand)
+        let win_w = ui.available_width();
+        if (win_w < NARROW) != self.narrow {
+            self.narrow = !self.narrow;
+            if self.narrow {
+                self.auto_hidden = std::mem::take(&mut self.sidebar_open);
+            } else if std::mem::take(&mut self.auto_hidden) {
+                self.sidebar_open = true;
+            }
+        }
+
         // the panel may close itself (dragged shut); the hide button sets the field directly
         let before = self.sidebar_open;
         let mut open = before;
         egui::Panel::left("sidebar")
             .resizable(true)
             .default_size(290.0)
-            .size_range(200.0..=520.0)
+            .size_range(200.0..=(win_w - 320.0).clamp(200.0, 520.0))
             .frame(egui::Frame::new().fill(p.panel))
             .show_collapsible(ui, &mut open, |ui| self.sidebar(ui));
         if open != before {
