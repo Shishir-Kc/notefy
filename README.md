@@ -28,6 +28,7 @@ cargo run --release -- ~/notes # or point it at any folder
 | Ctrl+N | New note |
 | Ctrl+S | Save |
 | Ctrl+Space | Search files and their text (↑↓, Enter, Esc) |
+| Ctrl+F / Alt+Space | Find in this note (Enter / Shift+Enter: next / previous, Esc) |
 | Ctrl+T / Ctrl+W | New tab / close tab |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
 | Alt+← / Alt+→ | Back / forward |

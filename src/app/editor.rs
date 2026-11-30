@@ -130,8 +130,9 @@ impl Notefy {
             ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
         }
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            self.find = None;
+            self.close_find();
         }
+        let find_at = self.find_at;
         let find = self.find.clone().unwrap_or_default();
         let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| {
             let mut job = live::layout(
@@ -141,11 +142,15 @@ impl Notefy {
                 &theme,
                 wrap,
             );
-            live::highlight(
-                &mut job,
-                &find_all(text.as_str(), &find),
-                p.link.gamma_multiply(0.4),
-            );
+            let hits = find_all(text.as_str(), &find);
+            live::highlight(&mut job, &hits, p.link.gamma_multiply(0.3));
+            if let Some(cur) = hits.get(find_at) {
+                live::highlight(
+                    &mut job,
+                    std::slice::from_ref(cur),
+                    p.link.gamma_multiply(0.6),
+                );
+            }
             ui.fonts_mut(|f| f.layout_job(job))
         };
 
@@ -251,7 +256,7 @@ impl Notefy {
                         self.check_hold = Some(st);
                     }
                     if std::mem::take(&mut self.find_scroll)
-                        && let Some(m) = find_text(&self.buffer, &find)
+                        && let Some(m) = find_all(&self.buffer, &find).get(find_at)
                     {
                         let ch = self.buffer[..m.start].chars().count();
                         let at = out.galley.pos_from_cursor(egui::text::CCursor::new(ch));
@@ -261,7 +266,9 @@ impl Notefy {
                         );
                     }
                     if r.changed() {
-                        self.find = None;
+                        if !self.find_bar {
+                            self.find = None;
+                        }
                         self.dirty = true;
                         self.last_edit = Instant::now();
                     }

@@ -26,6 +26,7 @@ cargo clippy           # keep it warning-free
 | `src/app/graph.rs` | Graph view of `[[links]]` (force layout, pan/zoom, click to open), drawn in place of the editor. |
 | `src/app/share.rs` | Share dialog (note or whole vault, link or access code, read-only or editable) and applying cloud events, incl. web edits (taken if our copy is unchanged, else saved as `<name> (web edit).md`). |
 | `src/app/dialogs.rs` | Ctrl+Space search modal, delete confirmation, "New folder" prompt. |
+| `src/app/find.rs` | Find bar (Ctrl+F / Alt+Space) for the open note. |
 | `src/app/help.rs` | Help modal (math expression docs) and the "Insert math expression" search. |
 | `src/app/widgets.rs` | Shared widgets: `icon_button`, `truncated` labels. |
 | `src/live.rs` | Markdown → styled `LayoutJob` (no egui widgets), link detection (`link_at`, `link_query`). Pure functions, well tested. |

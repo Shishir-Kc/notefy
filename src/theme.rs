@@ -99,6 +99,7 @@ pub(crate) mod icon {
     pub const EXPAND_ALL: &str = "\u{eb95}";
     pub const CHEVRON: &str = "\u{eab6}";
     pub const CHEVRON_DOWN: &str = "\u{eab4}";
+    pub const CHEVRON_UP: &str = "\u{eab7}";
     pub const CLOSE: &str = "\u{ea76}";
     pub const ADD: &str = "\u{ea60}";
     pub const BACK: &str = "\u{ea9b}";

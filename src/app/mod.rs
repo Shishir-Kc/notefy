@@ -3,6 +3,7 @@
 
 mod dialogs;
 mod editor;
+mod find;
 mod graph;
 mod header;
 mod help;
@@ -72,7 +73,11 @@ pub(crate) struct Notefy {
     search: SearchState,
     /// Search text highlighted in the open note, until it is edited, left or Esc is pressed.
     find: Option<String>,
-    /// Scroll to the first `find` match next frame.
+    /// Which match of `find` is the current one.
+    find_at: usize,
+    /// The find bar is open.
+    find_bar: bool,
+    /// Scroll to the current `find` match next frame.
     find_scroll: bool,
     /// Background embedding model for meaning-based search results.
     semantic: Semantic,
@@ -202,6 +207,8 @@ impl Notefy {
                 ..Default::default()
             },
             find: None,
+            find_at: 0,
+            find_bar: false,
             find_scroll: false,
             semantic: Semantic::new(),
             formulas: Default::default(),
@@ -334,7 +341,7 @@ impl Notefy {
     fn load(&mut self, path: Option<PathBuf>) {
         let before = self.current.clone();
         self.graph = None;
-        self.find = None;
+        self.close_find();
         self.commit_title();
         self.save();
         // `path` may name the note the title edit just renamed (same note in two tabs)
@@ -710,6 +717,8 @@ impl Notefy {
                 i.consume_key(M::COMMAND, Key::Tab),
                 i.consume_key(M::COMMAND, Key::Backslash),
                 i.consume_key(M::COMMAND, Key::E),
+                i.consume_key(M::COMMAND, Key::F),
+                i.consume_key(M::ALT, Key::Space),
             ]
         });
         let [
@@ -724,7 +733,19 @@ impl Notefy {
             next,
             sidebar,
             read,
+            find,
+            find_alt,
         ] = k;
+        if find_alt {
+            // Alt+Space also arrives as a typed space
+            ctx.input_mut(|i| {
+                i.events
+                    .retain(|e| !matches!(e, egui::Event::Text(t) if t == " "))
+            });
+        }
+        if find || find_alt {
+            self.open_find(ctx);
+        }
         if read {
             self.toggle_reading();
         }
@@ -873,6 +894,16 @@ impl eframe::App for Notefy {
                 if self.graph.is_some() {
                     self.graph_view(ui);
                 } else if self.current.is_some() {
+                    if self.find_bar {
+                        egui::Panel::top("find-bar")
+                            .exact_size(36.0)
+                            .frame(
+                                egui::Frame::new()
+                                    .fill(p.panel)
+                                    .inner_margin(Margin::symmetric(12, 0)),
+                            )
+                            .show(ui, |ui| self.find_bar(ui));
+                    }
                     self.editor(ui);
                 } else {
                     self.empty_tab(ui);
@@ -899,7 +930,7 @@ const WELCOME: &str = r#"A tiny, fast, **Markdown-first** notes app written in R
 
 ## Shortcuts
 - `Ctrl+N` — new note, `Ctrl+S` — save (autosave is on, too)
-- `Ctrl+Space` — search files and their text
+- `Ctrl+Space` — search files and their text, `Ctrl+F` / `Alt+Space` — find in this note
 - `Ctrl+T` / `Ctrl+W` — new / close tab, `Ctrl+Tab` — next tab
 - `Alt+←` / `Alt+→` — back / forward
 - `Ctrl+\` — toggle the sidebar, `Ctrl+E` — reading mode

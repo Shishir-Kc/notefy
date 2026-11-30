@@ -253,6 +253,7 @@ impl Notefy {
             self.open(path);
             if find {
                 self.find = Some(self.search.query.clone());
+                self.find_at = 0;
                 self.find_scroll = true;
             }
         } else if close {
