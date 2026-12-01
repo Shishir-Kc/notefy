@@ -161,7 +161,7 @@ pub(crate) enum Job {
         vault: PathBuf,
         path: PathBuf,
     },
-    /// Check a note for edits made through an editable share link.
+    /// Check a note for edits made on the web, which older versions allowed.
     Pull {
         vault: PathBuf,
         path: PathBuf,
@@ -182,6 +182,40 @@ pub(crate) enum Job {
         vault: PathBuf,
         id: String,
     },
+    /// Copy what someone else's share link shows into `<vault>/Downloads/`.
+    Download {
+        vault: PathBuf,
+        link: String,
+        code: String,
+    },
+    /// Send a downloaded note, as it is on disk, to its owner.
+    SendReview {
+        vault: PathBuf,
+        path: PathBuf,
+        message: String,
+    },
+    ListReviews {
+        vault: PathBuf,
+    },
+    DropReview {
+        vault: PathBuf,
+        id: String,
+    },
+}
+
+/// An edit of one of our notes, sent by someone who downloaded it.
+pub(crate) struct Review {
+    pub(crate) id: String,
+    /// The note, relative to the vault.
+    pub(crate) path: String,
+    /// Who sent it: the name they gave and their message, and a mark only they get.
+    pub(crate) message: String,
+    pub(crate) by: String,
+    pub(crate) text: String,
+    /// Our file's time stamp when they downloaded it.
+    pub(crate) base_mtime: String,
+    /// Unix seconds when it was sent.
+    pub(crate) created: u64,
 }
 
 pub(crate) enum Event {
@@ -195,6 +229,11 @@ pub(crate) enum Event {
     Created(ShareInfo),
     /// All links of the vault (after listing, creating or deleting).
     Shares(Vec<ShareInfo>),
+    /// A download is complete, in this folder.
+    Downloaded(PathBuf),
+    ReviewSent,
+    /// All edits of the vault's notes that wait for an answer.
+    Reviews(PathBuf, Vec<Review>),
     Error(String),
 }
 
@@ -267,6 +306,12 @@ impl Api {
                 code,
                 expires_in,
             } => {
+                if path
+                    .as_ref()
+                    .is_some_and(|p| download_of(&vault, p).is_some())
+                {
+                    return Err("Downloaded notes can't be shared, send them for review".into());
+                }
                 // shortcut: re-uploads every file on each vault share; compare times first if vaults get big
                 let files = path
                     .clone()
@@ -302,11 +347,33 @@ impl Api {
                 check(&r, "Stopping the share", &vault)?;
                 vec![Event::Shares(self.list(&vault)?)]
             }
+            Job::Download { vault, link, code } => {
+                vec![Event::Downloaded(self.download(&vault, &link, &code)?)]
+            }
+            Job::SendReview {
+                vault,
+                path,
+                message,
+            } => {
+                self.send_review(&vault, &path, &message)?;
+                vec![Event::ReviewSent]
+            }
+            Job::ListReviews { vault } => vec![self.reviews(vault)?],
+            Job::DropReview { vault, id } => {
+                let url = format!("{}/reviews/{id}", self.access.shares);
+                let r = self.call(self.agent.delete(url))?;
+                check(&r, "Removing the review", &vault)?;
+                vec![self.reviews(vault)?]
+            }
         })
     }
 
     /// Upload one file. A 409 means it has web edits we haven't seen: hand them to the app instead.
+    /// Someone else's notes are never uploaded (see `send_review`).
     fn push(&self, vault: &Path, path: &Path, force: bool) -> Result<Option<Event>, String> {
+        if download_of(vault, path).is_some() {
+            return Ok(None);
+        }
         let bytes =
             fs::read(path).map_err(|e| format!("Cloud upload of {}: {e}", path.display()))?;
         let is_md = path
@@ -381,6 +448,126 @@ impl Api {
         Ok(out)
     }
 
+    /// Everything behind a share link, in a new folder in `<vault>/Downloads/`.
+    fn download(&self, vault: &Path, link: &str, code: &str) -> Result<PathBuf, String> {
+        let id = link_id(link).ok_or("This is not a share link")?;
+        let base = format!("{}/{id}/files/", self.access.shares);
+        let get = |url: &str| -> Result<Resp, String> {
+            let r = self.call(self.agent.get(url).header("x-code", code))?;
+            shared(&r, "Download")?;
+            Ok(r)
+        };
+        let v: Value = serde_json::from_str(&read(&mut get(&base)?)?).map_err(|e| e.to_string())?;
+        let files = v["files"].as_array().ok_or("Bad reply from cloud")?;
+        if files.is_empty() {
+            return Err("There is nothing to download at this link".into());
+        }
+        // built out of sight and moved when complete
+        let tmp = vault.join(format!(".notefy/download-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let done = || -> Result<PathBuf, String> {
+            let io = |e: std::io::Error| format!("Saving the download: {e}");
+            fs::create_dir_all(&tmp).map_err(io)?;
+            let mut times = serde_json::Map::new();
+            for f in files {
+                let rel = f.as_str().ok_or("Bad reply from cloud")?;
+                let to = safe_rel(rel).ok_or_else(|| format!("Unsafe file name: {rel}"))?;
+                let mut r = get(&format!("{base}{}", encode(rel)))?;
+                let mtime = r.headers().get("x-mtime").and_then(|v| v.to_str().ok());
+                times.insert(rel.into(), mtime.unwrap_or("").into());
+                let bytes = r
+                    .body_mut()
+                    .with_config()
+                    .limit(512 << 20)
+                    .read_to_vec()
+                    .map_err(|e| format!("Download of {rel} failed: {e}"))?;
+                let to = tmp.join(to);
+                fs::create_dir_all(to.parent().unwrap_or(&tmp)).map_err(io)?;
+                fs::write(to, bytes).map_err(io)?;
+            }
+            let mark =
+                serde_json::json!({ "id": id, "code": code, "mtimes": times, "edit": v["edit"] });
+            fs::write(tmp.join(DOWNLOAD_MARK), mark.to_string()).map_err(io)?;
+            let one = v["path"].as_str().unwrap_or("").rsplit('/').next();
+            let name = one.filter(|n| !n.is_empty()).or(v["vault"].as_str());
+            let name = name.unwrap_or("").trim_end_matches(".md");
+            let dest = free_dir(&vault.join("Downloads"), name);
+            fs::create_dir_all(vault.join("Downloads")).map_err(io)?;
+            fs::rename(&tmp, &dest).map_err(io)?;
+            Ok(dest)
+        }();
+        if done.is_err() {
+            let _ = fs::remove_dir_all(&tmp);
+        }
+        done
+    }
+
+    fn send_review(&self, vault: &Path, path: &Path, message: &str) -> Result<(), String> {
+        let (dir, mut mark) = download_of(vault, path).ok_or("This note wasn't downloaded")?;
+        let rel = rel_key(&dir, path).ok_or("This note wasn't downloaded")?;
+        let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+        let id = mark["id"].as_str().and_then(valid_id);
+        let base = format!(
+            "{}/{}",
+            self.access.shares,
+            id.ok_or("This download is damaged")?
+        );
+        let code = mark["code"].as_str().unwrap_or("").to_string();
+        // if the owner took over what we sent last, that is now what our edit starts from
+        let url = format!("{base}/files/{}", encode(&rel));
+        let mut r = self.call(self.agent.get(url).header("x-code", &code))?;
+        shared(&r, "Sending the review")?;
+        let time = r.headers().get("x-mtime").and_then(|v| v.to_str().ok());
+        let time = time.unwrap_or("").to_string();
+        if mark["sent"][&rel].as_str() == Some(read(&mut r)?.as_str()) {
+            mark["mtimes"][&rel] = time.into();
+        }
+        let body = serde_json::json!({
+            "text": text, "message": message, "base": mark["mtimes"][&rel].as_str().unwrap_or(""),
+        });
+        let req = self
+            .agent
+            .post(format!("{base}/review/{}", encode(&rel)))
+            .header("content-type", "application/json")
+            .header("x-code", &code);
+        let r = self.call_body(req, body.to_string().into_bytes())?;
+        shared(&r, "Sending the review")?;
+        mark["sent"][&rel] = text.into();
+        // moved over the old one, so a failed write keeps that. It is sent either way: without
+        // the new mark, the owner's copy of the next edit just lands beside the note
+        let tmp = dir.join(format!("{DOWNLOAD_MARK}.new"));
+        let _ = fs::write(&tmp, mark.to_string())
+            .and_then(|_| fs::rename(&tmp, dir.join(DOWNLOAD_MARK)));
+        Ok(())
+    }
+
+    fn reviews(&self, vault: PathBuf) -> Result<Event, String> {
+        let name = encode(&vault_name(&vault));
+        let url = format!("{}/reviews?vault={name}", self.access.shares);
+        let mut r = self.call(self.agent.get(url))?;
+        check(&r, "Listing reviews", &vault)?;
+        if r.status() == 404 {
+            return Ok(Event::Reviews(vault, vec![])); // a server without reviews
+        }
+        let text = r.body_mut().with_config().limit(64 << 20).read_to_string();
+        let text = text.map_err(|e| format!("Cloud read failed: {e}"))?;
+        let v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        let review = |r: &Value| {
+            let s = |k: &str| Some(r[k].as_str()?.to_string());
+            Some(Review {
+                id: s("id")?,
+                path: s("path")?,
+                message: s("message")?,
+                by: s("by")?,
+                text: s("text")?,
+                base_mtime: s("base")?,
+                created: r["created"].as_u64()?,
+            })
+        };
+        let all = v.as_array().into_iter().flatten().filter_map(review);
+        Ok(Event::Reviews(vault, all.collect()))
+    }
+
     fn share_info(&self, v: &Value) -> Option<ShareInfo> {
         let id = v["id"].as_str()?.to_string();
         Some(ShareInfo {
@@ -429,6 +616,81 @@ fn check(r: &Resp, what: &str, path: &Path) -> Result<(), String> {
         401 => Err(REFUSED.into()),
         s => Err(format!("{what} failed for {} ({s})", path.display())),
     }
+}
+
+/// The answer to a request about someone else's share link.
+fn shared(r: &Resp, what: &str) -> Result<(), String> {
+    Err(match r.status().as_u16() {
+        200..=299 => return Ok(()),
+        401 => REFUSED.into(),
+        403 => "The access code is missing or wrong".into(),
+        405 => "The owner doesn't allow edits of this note".into(),
+        404 => "This is not shared (any more)".into(),
+        410 => "This share link has expired".into(),
+        413 => "The note is too long to send".into(),
+        s => format!("{what} failed ({s})"),
+    })
+}
+
+/// File in a downloaded folder that says which link it came from (id, access code, and the
+/// owner's time stamp of each file), and the text of each note last sent for review.
+const DOWNLOAD_MARK: &str = ".notefy-download";
+
+/// The downloaded folder `path` is in, and its mark. It stays a download where it is moved.
+pub(crate) fn download_of(vault: &Path, path: &Path) -> Option<(PathBuf, Value)> {
+    path.ancestors()
+        .skip(1)
+        .take_while(|d| d.starts_with(vault))
+        .find_map(|d| {
+            let text = fs::read_to_string(d.join(DOWNLOAD_MARK)).ok()?;
+            // an unreadable mark still marks
+            Some((
+                d.to_path_buf(),
+                serde_json::from_str(&text).unwrap_or_default(),
+            ))
+        })
+}
+
+fn valid_id(id: &str) -> Option<&str> {
+    let ok = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    (id.len() == 22 && id.chars().all(ok)).then_some(id)
+}
+
+/// The id in a share link, on whichever address of the server.
+fn link_id(link: &str) -> Option<&str> {
+    let rest = link.trim().split_once("/s/")?.1;
+    valid_id(rest.split(['/', '?', '#']).next()?)
+}
+
+/// `rel` as a path that stays in the folder it is put in. Names come from someone else.
+fn safe_rel(rel: &str) -> Option<PathBuf> {
+    use std::path::Component;
+    let ok = |s: &str| {
+        let mut c = Path::new(s).components();
+        !s.starts_with('.')
+            && !s.contains('\\')
+            && !(cfg!(windows) && s.contains(':'))
+            && matches!((c.next(), c.next()), (Some(Component::Normal(_)), None))
+    };
+    rel.split('/').all(ok).then(|| rel.split('/').collect())
+}
+
+/// `dir/name`, or `dir/name 2`, … if taken.
+fn free_dir(dir: &Path, name: &str) -> PathBuf {
+    let skip = crate::vault::SKIP_DIRS.contains(&name);
+    let name = if skip || name.contains('/') || safe_rel(name).is_none() {
+        "Shared"
+    } else {
+        name
+    };
+    let first = dir.join(name);
+    if !first.exists() {
+        return first;
+    }
+    (2..)
+        .map(|i| dir.join(format!("{name} {i}")))
+        .find(|p| !p.exists())
+        .expect("endless")
 }
 
 fn read(r: &mut Resp) -> Result<String, String> {
@@ -520,6 +782,52 @@ mod tests {
         assert_eq!(Access::parse("https://b.example\ntoken\n"), None);
         assert!(secure("http://localhost:8787") && secure("https://x"));
         assert!(!secure("http://x") && !secure("http://localhost.evil"));
+    }
+
+    #[test]
+    fn downloads_stay_in_their_folder_and_are_known() {
+        let id = "abcdefghijklmnopqrst-_";
+        for l in ["", "/", "/a%20b.md?edit", "#x"] {
+            assert_eq!(
+                link_id(&format!(" https://h.example/s/{id}{l}\n")),
+                Some(id)
+            );
+        }
+        for bad in [
+            "",
+            id,
+            "https://h/s/short",
+            "https://h/s/../../shares/reviews",
+        ] {
+            assert_eq!(link_id(bad), None, "{bad}");
+        }
+        assert_eq!(safe_rel("a/b c.md"), Some(PathBuf::from("a/b c.md")));
+        for bad in [
+            "",
+            "/a",
+            "../a",
+            "a/../b",
+            "a//b",
+            "a/.x",
+            ".notefy-download",
+            "a\\b",
+            "a/",
+        ] {
+            assert_eq!(safe_rel(bad), None, "{bad}");
+        }
+
+        let v = std::env::temp_dir().join(format!("notefy-down-{}", std::process::id()));
+        let d = v.join("Downloads/X");
+        fs::create_dir_all(d.join("sub")).unwrap();
+        fs::write(d.join(DOWNLOAD_MARK), "{\"id\":\"1\"}").unwrap();
+        let (dir, mark) = download_of(&v, &d.join("sub/a.md")).unwrap();
+        assert_eq!((dir, mark["id"].as_str()), (d.clone(), Some("1")));
+        fs::write(d.join(DOWNLOAD_MARK), "broken").unwrap();
+        assert!(download_of(&v, &d.join("a.md")).is_some());
+        assert!(download_of(&v, &v.join("a.md")).is_none());
+        assert_eq!(free_dir(&v.join("Downloads"), "X"), v.join("Downloads/X 2"));
+        assert_eq!(free_dir(&v, "../x"), v.join("Shared"));
+        fs::remove_dir_all(&v).unwrap();
     }
 
     #[test]

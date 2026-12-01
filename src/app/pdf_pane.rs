@@ -1,6 +1,7 @@
-//! PDF pane to the right of the note: a tab per PDF, pages below each other, zoom (Ctrl+scroll), right-drag
-//! moves them, left-drag selects text to copy.
+//! Pane to the right of the note: a tab per PDF or website (`web_pane.rs`). PDFs: pages
+//! below each other, zoom (Ctrl+scroll), right-drag moves them, left-drag selects text to copy.
 
+use super::web_pane::WebPane;
 use super::widgets::{ICON_BTN, TabClick, icon_button, icon_button_at, tabs, truncated};
 use super::*;
 use crate::{
@@ -16,6 +17,32 @@ const MAX_PIXELS: f32 = 16e6;
 
 /// A place in the text: page and character.
 type Place = (usize, usize);
+
+/// A tab of the pane.
+pub(crate) enum Pane {
+    Pdf(PdfPane),
+    Web(WebPane),
+}
+
+impl Pane {
+    /// The PDF's file.
+    fn path(&self) -> Option<&Path> {
+        match self {
+            Pane::Pdf(d) => Some(&d.path),
+            Pane::Web(_) => None,
+        }
+    }
+
+    pub(crate) fn title(&self) -> String {
+        match self {
+            Pane::Pdf(d) => {
+                let name = d.path.file_stem().unwrap_or_default();
+                name.to_string_lossy().into_owned()
+            }
+            Pane::Web(w) => w.title().into(),
+        }
+    }
+}
 
 /// An open PDF.
 pub(crate) struct PdfPane {
@@ -45,12 +72,12 @@ pub(crate) struct PdfPane {
 impl Notefy {
     /// Show `path` in the pane, in the tab that has it already or a new one.
     pub(crate) fn open_pdf(&mut self, ctx: &egui::Context, path: PathBuf) {
-        if let Some(i) = self.pdfs.iter().position(|d| d.path == path) {
+        if let Some(i) = self.pdfs.iter().position(|d| d.path() == Some(&*path)) {
             self.switch_pdf(i);
             return;
         }
         let ctx = ctx.clone();
-        self.pdfs.push(PdfPane {
+        self.pdfs.push(Pane::Pdf(PdfPane {
             doc: pdf::open(path.clone(), move || ctx.request_repaint()),
             path,
             sizes: None,
@@ -63,7 +90,7 @@ impl Notefy {
             texts: HashMap::new(),
             selection: None,
             copy: false,
-        });
+        }));
         self.switch_pdf(self.pdfs.len() - 1);
     }
 
@@ -72,12 +99,14 @@ impl Notefy {
             return;
         }
         if i != self.pdf_at
-            && let Some(old) = self.pdfs.get_mut(self.pdf_at)
+            && let Some(Pane::Pdf(old)) = self.pdfs.get_mut(self.pdf_at)
         {
             old.pages.clear(); // drawn again when it is back
         }
         self.pdf_at = i;
-        self.pdfs[i].fresh = true;
+        if let Pane::Pdf(d) = &mut self.pdfs[i] {
+            d.fresh = true;
+        }
         self.pdf_hidden = false;
         self.pdf_focus = true;
     }
@@ -92,7 +121,7 @@ impl Notefy {
         }
     }
 
-    fn close_pdf(&mut self, i: usize) {
+    pub(crate) fn close_pdf(&mut self, i: usize) {
         let closed = self.pdfs.remove(i);
         if self.pdfs.is_empty() && !self.pdf_hidden {
             self.pdf_leaving = Some(closed);
@@ -100,7 +129,7 @@ impl Notefy {
         if i < self.pdf_at || self.pdf_at == self.pdfs.len() {
             self.pdf_at = self.pdf_at.saturating_sub(1);
         }
-        if let Some(d) = self.pdfs.get_mut(self.pdf_at) {
+        if let Some(Pane::Pdf(d)) = self.pdfs.get_mut(self.pdf_at) {
             d.fresh = true;
         }
     }
@@ -116,14 +145,18 @@ impl Notefy {
     /// Follow a renamed, moved or deleted file (see `remap_paths`).
     pub(crate) fn remap_pdfs(&mut self, f: impl Fn(&Path) -> Option<PathBuf>) {
         for i in (0..self.pdfs.len()).rev() {
-            match f(&self.pdfs[i].path) {
-                Some(p) => self.pdfs[i].path = p,
+            let Pane::Pdf(d) = &mut self.pdfs[i] else {
+                continue;
+            };
+            match f(&d.path) {
+                Some(p) => d.path = p,
                 None => self.close_pdf(i),
             }
         }
     }
 
     pub(crate) fn pdf_pane(&mut self, ui: &mut egui::Ui) {
+        self.browser_events(ui.ctx());
         let room = ui.available_width();
         // too narrow for both (sidebar open in a small window): back when there is room
         let show = room >= 360.0 && !self.pdfs.is_empty() && !self.pdf_hidden;
@@ -135,10 +168,7 @@ impl Notefy {
             .pdfs
             .iter()
             .chain(&self.pdf_leaving)
-            .map(|d| {
-                let name = d.path.file_stem().unwrap_or_default();
-                name.to_string_lossy().into_owned()
-            })
+            .map(Pane::title)
             .collect();
         let (mut click, mut add) = (None, false);
         let mut open = show;
@@ -162,7 +192,7 @@ impl Notefy {
                         );
                         let x = strip.left() + 8.0;
                         let end;
-                        (click, end) = tabs(ui, x, &titles, self.pdf_at, "Close the PDF");
+                        (click, end) = tabs(ui, x, &titles, self.pdf_at, "Close");
                         let plus = Rect::from_center_size(
                             pos2(end + 8.0 + ICON_BTN / 2.0, strip.center().y + 3.0),
                             Vec2::splat(ICON_BTN),
@@ -171,8 +201,10 @@ impl Notefy {
                             .clicked();
                     });
                 let shown = self.pdfs.get_mut(self.pdf_at);
-                if let Some(d) = shown.or(self.pdf_leaving.as_mut()) {
-                    d.show(ui, p);
+                match shown.or(self.pdf_leaving.as_mut()) {
+                    Some(Pane::Pdf(d)) => d.show(ui, p),
+                    Some(Pane::Web(w)) => w.show(ui, p),
+                    None => {}
                 }
             });
         // dragged shut
@@ -709,7 +741,7 @@ mod tests {
             app.open_pdf(&ctx, pdf(n));
         }
         assert_eq!((app.pdfs.len(), app.pdf_at), (3, 0)); // a again: its tab
-        let shown = |app: &Notefy| app.pdfs.get(app.pdf_at).map(|d| d.path.clone());
+        let shown = |app: &Notefy| app.pdfs.get(app.pdf_at)?.path().map(PathBuf::from);
         app.switch_pdf(1);
         app.close_pdf(0); // another tab: b stays
         assert_eq!(shown(&app), Some(pdf("b.pdf")));

@@ -22,7 +22,7 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Ctrl+S", "Save (autosave is on, too)"),
             ("Ctrl+E", "Reading mode on / off"),
             ("Ctrl+\\", "Show / hide the sidebar"),
-            ("Ctrl+P", "Show / hide the PDFs"),
+            ("Ctrl+P", "Show / hide the PDFs and websites"),
         ],
     ),
     (
@@ -70,7 +70,8 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Home / End", "Start / end of the line"),
             ("Ctrl+Home / Ctrl+End", "Start / end of the note"),
             ("Ctrl+Backspace / Ctrl+Delete", "Delete a word"),
-            ("Ctrl+U / Ctrl+K", "Delete to the start / end of the line"),
+            ("Ctrl+K", "Add a web link (to the selected words, if any)"),
+            ("Ctrl+U", "Delete to the start of the line"),
             ("Esc", "Leave the text (click it to type again)"),
         ],
     ),
@@ -81,7 +82,8 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("↑ / ↓, Enter or Tab", "Suggestions: choose, insert"),
             ("Click a link", "Open the note in a new tab"),
             ("Ctrl+click a [[link]]", "Preview the note"),
-            ("Ctrl+click a [text](url)", "Open it in the browser"),
+            ("Click a web link", "Open the website beside the note"),
+            ("Ctrl+click a web link", "Open it in your browser"),
             (
                 "Enter / Esc in the title",
                 "Rename the note / keep the name",

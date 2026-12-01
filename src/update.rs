@@ -23,14 +23,14 @@ pub(crate) enum Step {
     Install,
 }
 
-/// Set to see the update popup in any build: it downloads the newest release for real, but
+/// Set to see the update card in any build: it downloads the newest release for real, but
 /// slowly, and doesn't install it.
 fn demo() -> bool {
     std::env::var_os("NOTEFY_UPDATE_DEMO").is_some()
 }
 
 /// Tag of a release newer than this build, if this is an installed copy (not a dev build).
-/// Blocks. Offline or GitHub down: none, the next launch tries again.
+/// Blocks. Offline or GitHub down: none, the next check tries again.
 pub(crate) fn check() -> Option<String> {
     if demo() {
         return latest();

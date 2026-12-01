@@ -104,6 +104,7 @@ pub(crate) mod icon {
     pub const ADD: &str = "\u{ea60}";
     pub const REMOVE: &str = "\u{eb3b}";
     pub const BACK: &str = "\u{ea9b}";
+    pub const REFRESH: &str = "\u{eb37}";
     pub const FORWARD: &str = "\u{ea9c}";
     pub const MORE: &str = "\u{ea7c}";
     pub const FILE: &str = "\u{ea7b}";

@@ -111,6 +111,7 @@ impl Notefy {
             });
         if raw_query.is_none() {
             self.link.dismissed = None;
+            self.link.last_query = None; // files may be added until the next one
         }
         let query = raw_query.filter(|(start, ..)| self.link.dismissed != Some(*start));
         if let Some((_, _, q)) = &query
@@ -121,6 +122,7 @@ impl Notefy {
             } else {
                 search_notes(&self.notes, q)
             };
+            add_pdfs(&mut self.link.results, &self.vault, q);
             self.link.last_query = Some(q.clone());
             self.link.sel = 0;
         }
@@ -156,6 +158,7 @@ impl Notefy {
         };
         let mut preview = None;
         let mut pdf_link = None;
+        let mut web = None;
         // the cursor beside a link (just typed) isn't in it
         let in_link = |span: &std::ops::Range<usize>| {
             sel_bytes
@@ -264,6 +267,8 @@ impl Notefy {
                         && let (Some(note), Some(c)) = (&self.current, out.cursor_range)
                     {
                         self.cursors.insert(note.clone(), c);
+                        let caret = out.galley.pos_from_cursor(c.primary);
+                        self.caret = out.galley_pos + caret.left_bottom().to_vec2();
                     }
                     // clicking a checkbox ticks it; the cursor stays put so the line stays rendered
                     let on_box = |pos: Option<egui::Pos2>| {
@@ -331,8 +336,8 @@ impl Notefy {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
                     }
-                    // Links: click opens a [[note]], [note](a.md) or PDF, Ctrl+click previews a
-                    // [[note]] (or opens a [url] in the browser). A click on a link the cursor
+                    // Links: click opens a [[note]], [note](a.md), PDF or website, Ctrl+click previews
+                    // a [[note]] (or opens a [url] in the desktop's browser). A click on a link the cursor
                     // was already in (shown expanded for editing) just moves the cursor.
                     let ctrl = ui.input(|i| i.modifiers.command);
                     if r.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
@@ -361,6 +366,7 @@ impl Notefy {
                             live::LinkHit::Url(u) if ctrl => {
                                 ui.ctx().open_url(egui::OpenUrl::new_tab(u))
                             }
+                            live::LinkHit::Url(u) if live::is_web_link(&u) => web = Some(u),
                             live::LinkHit::Url(_) => follow = false,
                         }
                         // back out of the link, else the next click on it would be an edit
@@ -405,10 +411,14 @@ impl Notefy {
                                                 for (i, path) in
                                                     self.link.results.iter().enumerate()
                                                 {
-                                                    let name = path
-                                                        .file_stem()
-                                                        .unwrap_or_default()
-                                                        .to_string_lossy();
+                                                    let pdf = is_pdf(path);
+                                                    let name = if pdf {
+                                                        path.file_name()
+                                                    } else {
+                                                        path.file_stem()
+                                                    }
+                                                    .unwrap_or_default()
+                                                    .to_string_lossy();
                                                     let folder = path
                                                         .parent()
                                                         .and_then(|d| {
@@ -433,7 +443,7 @@ impl Notefy {
                                                             rect.center().y,
                                                         ),
                                                         egui::Align2::CENTER_CENTER,
-                                                        icon::FILE,
+                                                        if pdf { icon::PDF } else { icon::FILE },
                                                         FontId::proportional(14.0),
                                                         color,
                                                     );
@@ -480,6 +490,9 @@ impl Notefy {
         }
         if let Some(t) = pdf_link {
             self.open_pdf_link(&ctx, &t);
+        }
+        if let Some(u) = web {
+            self.open_web(&ctx, &u);
         }
         if let Some((t, wiki)) = self.pending_link.take() {
             self.open_note_link(&t, wiki);
@@ -528,7 +541,11 @@ impl Notefy {
         if self.buffer[end..].starts_with("]]") {
             end += 2;
         }
-        let link = wikilink(&self.notes, path);
+        let link = if is_pdf(path) {
+            pdf_wikilink(&self.vault, &self.base_dir(), path)
+        } else {
+            wikilink(&self.notes, path)
+        };
         let (a, b) = (
             self.buffer[..start].chars().count(),
             self.buffer[..end].chars().count(),
@@ -945,6 +962,55 @@ mod tests {
         frame(&mut app, vec![esc], false);
         frame(&mut app, vec![], false);
         assert!(!focused());
+        app.dirty = false;
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn link_popup_offers_pdfs() {
+        let dir = std::env::temp_dir().join(format!("notefy-linkpdf-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("Source")).unwrap();
+        fs::create_dir_all(dir.join("Other")).unwrap();
+        let note = dir.join("a.md");
+        fs::write(&note, "").unwrap();
+        for f in ["Source/My Paper.pdf", "Source/Twin.pdf", "Other/Twin.pdf"] {
+            fs::write(dir.join(f), "").unwrap();
+        }
+        let mut app = Notefy::with_vault(dir.clone());
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let frame = |app: &mut Notefy, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| app.editor(ui));
+            out.textures_delta.clear();
+        };
+        app.open(note);
+        frame(&mut app, vec![]);
+        ctx.memory_mut(|m| m.request_focus(editor_id()));
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![egui::Event::Text("[[my pap".into())]);
+        frame(&mut app, vec![]);
+        assert_eq!(app.link.results, [dir.join("Source/My Paper.pdf")]);
+        let enter = egui::Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        frame(&mut app, vec![enter]);
+        assert_eq!(app.buffer, "[[My Paper.pdf]]");
+
+        // each of two with the same name gets a link that opens it
+        for f in ["Source/Twin.pdf", "Other/Twin.pdf"] {
+            let link = pdf_wikilink(&dir, &dir, &dir.join(f));
+            let target = link.trim_matches(['[', ']']).split('|').next().unwrap();
+            assert_eq!(find_pdf(&dir, &dir, target), Some(dir.join(f)), "{link}");
+        }
         app.dirty = false;
         let _ = fs::remove_dir_all(&dir);
     }

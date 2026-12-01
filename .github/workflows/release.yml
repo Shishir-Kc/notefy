@@ -32,7 +32,13 @@ jobs:
         run: tar czf ${{ matrix.file }} -C target/release notefy -C "$PWD/assets" logo.png
       - if: runner.os == 'Windows'
         shell: pwsh
-        run: Compress-Archive target/release/notefy.exe, assets/logo.ico ${{ matrix.file }}
+        run: |
+          # ONNX Runtime needs the Visual C++ runtime, which many PCs lack: ship it next to the exe
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" | Sort-Object { [version]$_.Parent.Parent.Name } | Select-Object -Last 1
+          if (-not $crt) { throw 'No Visual C++ runtime found.' }
+          $dlls = 'msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcruntime140_1.dll' | ForEach-Object { Join-Path $crt.FullName $_ }
+          Compress-Archive (@('target/release/notefy.exe', 'assets/logo.ico') + $dlls) ${{ matrix.file }}
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.file }}

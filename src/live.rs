@@ -867,6 +867,91 @@ pub enum LinkHit {
     Url(String),
 }
 
+/// Does a `[text](target)` link point to a website?
+pub fn is_web_link(target: &str) -> bool {
+    let t = target.to_ascii_lowercase();
+    t.starts_with("https://") || t.starts_with("http://")
+}
+
+/// The embedded player for a YouTube video's address (`None` = not a video), from the second the
+/// address starts at.
+pub fn youtube_embed(url: &str) -> Option<String> {
+    if !is_web_link(url) {
+        return None;
+    }
+    let (host, rest) = url.split_once("://")?.1.split_once('/')?;
+    let host = host.to_ascii_lowercase();
+    let host = ["www.", "m.", "music."]
+        .iter()
+        .find_map(|p| host.strip_prefix(p))
+        .unwrap_or(&host);
+    let mut parts = rest.split(['?', '&', '#']);
+    let path = parts.next()?;
+    let params: Vec<_> = parts.filter_map(|p| p.split_once('=')).collect();
+    let param = |names: &[&str]| params.iter().find(|p| names.contains(&p.0)).map(|p| p.1);
+    let id = match (host, path.split_once('/')) {
+        ("youtu.be", _) => path.trim_end_matches('/'),
+        ("youtube.com", None) if path == "watch" => param(&["v"])?,
+        ("youtube.com" | "youtube-nocookie.com", Some(("shorts" | "live" | "embed", id))) => {
+            id.trim_end_matches('/')
+        }
+        _ => return None,
+    };
+    let in_id = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+    // `embed/videoseries` (a playlist) is as long as a video's id
+    if id.len() != 11 || !id.bytes().all(in_id) || id == "videoseries" {
+        return None;
+    }
+    let start = param(&["t", "start"]).and_then(seconds).unwrap_or(0);
+    let start = match start {
+        0 => String::new(),
+        s => format!("?start={s}"),
+    };
+    Some(format!("https://www.youtube.com/embed/{id}{start}"))
+}
+
+/// `90`, `90s` or `1h2m3s` in seconds.
+fn seconds(t: &str) -> Option<u32> {
+    let (mut total, mut digits) = (0u32, String::new());
+    for c in t.chars() {
+        let unit = match c {
+            'h' => 3600,
+            'm' => 60,
+            's' => 1,
+            _ => {
+                digits.push(c);
+                continue;
+            }
+        };
+        let n: u32 = std::mem::take(&mut digits).parse().ok()?;
+        total = total.checked_add(n.checked_mul(unit)?)?;
+    }
+    match digits.as_str() {
+        "" => Some(total),
+        d => total.checked_add(d.parse().ok()?),
+    }
+}
+
+/// Can `text` be the text of a `[text](url)` link?
+pub fn can_link(text: &str) -> bool {
+    !text.contains(['\n', '[', ']'])
+}
+
+/// The address typed as `input`, fit for a `[text](url)` link (`None` = nothing typed).
+pub fn web_url(input: &str) -> Option<String> {
+    let url = input.trim();
+    if url.is_empty() {
+        return None;
+    }
+    let scheme = if is_web_link(url) { "" } else { "https://" };
+    // a `)` would end the link early
+    let url = url
+        .replace(' ', "%20")
+        .replace('(', "%28")
+        .replace(')', "%29");
+    Some(format!("{scheme}{url}"))
+}
+
 /// If the cursor (byte `at`) is right after an unclosed `[[query`, return
 /// (byte offset of `[[`, query). Used to show link suggestions.
 pub fn link_query(src: &str, at: usize) -> Option<(usize, &str)> {
@@ -889,6 +974,20 @@ pub fn wikilinks(src: &str) -> Vec<&str> {
                 out.push(target);
             }
             rest = &rest[c + 2..];
+        }
+    }
+    out
+}
+
+/// Where every link in `src` leads, as clicking it would (some may come twice).
+pub fn links(src: &str) -> Vec<LinkHit> {
+    let (mut out, mut at) = (vec![], 0);
+    while let Some(o) = src[at..].find('[') {
+        // past the `[`: a link right before it may end there
+        at += o + 1;
+        if let Some((hit, span)) = link_at(src, at) {
+            out.push(hit);
+            at = at.max(span.end);
         }
     }
     out
@@ -1138,6 +1237,54 @@ mod tests {
             matches!(link_at(s, 28), Some((LinkHit::Url(u), r)) if u == "https://a.b" && r == (26..45))
         );
         assert!(link_at(s, 1).is_none());
+    }
+
+    #[test]
+    fn web_urls() {
+        let url = |s| web_url(s).unwrap();
+        assert_eq!(url(" a.b/c d "), "https://a.b/c%20d");
+        assert_eq!(url("HTTP://a.b"), "HTTP://a.b");
+        assert_eq!(url("a.b?u=http://c"), "https://a.b?u=http://c");
+        let s = format!("[x]({})", url("https://a.b/c_(d)"));
+        assert!(matches!(link_at(&s, 1), Some((_, r)) if r == (0..s.len())));
+        assert!(web_url("  ").is_none());
+        assert!(!is_web_link("file:///etc") && !is_web_link("a.md"));
+        assert!(can_link("a (b) ü") && !can_link("a\nb") && !can_link("a]"));
+    }
+
+    #[test]
+    fn youtube_videos() {
+        let embed = |u: &str| youtube_embed(u);
+        let video = Some("https://www.youtube.com/embed/aqz-KE-bpKQ".to_string());
+        for u in [
+            "https://www.youtube.com/watch?v=aqz-KE-bpKQ",
+            "http://M.YouTube.com/watch?app=desktop&v=aqz-KE-bpKQ&list=PLx",
+            "https://youtu.be/aqz-KE-bpKQ?si=abc",
+            "https://youtube.com/shorts/aqz-KE-bpKQ",
+            "https://www.youtube.com/live/aqz-KE-bpKQ/",
+            "https://www.youtube-nocookie.com/embed/aqz-KE-bpKQ",
+            "https://youtu.be/aqz-KE-bpKQ?t=soon",
+            "https://youtu.be/aqz-KE-bpKQ?t=99999999999h",
+        ] {
+            assert_eq!(embed(u), video, "{u}");
+        }
+        for (t, s) in [("t=90", 90), ("t=1h2m3s", 3723), ("start=5", 5)] {
+            let at = embed(&format!("https://youtu.be/aqz-KE-bpKQ?{t}"));
+            let want = format!("https://www.youtube.com/embed/aqz-KE-bpKQ?start={s}");
+            assert_eq!(at.as_ref(), Some(&want));
+            assert_eq!(embed(&want), at); // loading it again changes nothing
+        }
+        for u in [
+            "https://www.youtube.com/",
+            "https://www.youtube.com/@blender",
+            "https://www.youtube.com/watch?v=short",
+            "https://www.youtube.com/embed/videoseries?list=PLx",
+            "https://youtube.com.evil.example/watch?v=aqz-KE-bpKQ",
+            "https://youtu.be/aqz-KE-bpé",
+            "ftp://youtu.be/aqz-KE-bpKQ",
+        ] {
+            assert_eq!(embed(u), None, "{u}");
+        }
     }
 
     /// On the cursor's line, a link stays collapsed until the cursor touches it.

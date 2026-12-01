@@ -1,5 +1,6 @@
-//! Graph view: notes as dots, `[[links]]` as lines, laid out by a small force simulation.
-//! Shown in place of the editor; click a dot to open its note (Ctrl/middle-click: new tab).
+//! Graph view: notes as dots, linked PDFs as squares, links as lines, laid out by a small force
+//! simulation. Shown in place of the editor; click a dot to open its note (Ctrl/middle-click: new
+//! tab), a square to open its PDF beside the graph.
 
 use super::*;
 use eframe::egui::{Align2, FontId, Sense, Vec2};
@@ -20,6 +21,8 @@ pub(crate) struct Graph {
 
 struct Node {
     path: PathBuf,
+    /// A PDF (drawn as a square) instead of a note.
+    pdf: bool,
     name: String,
     pos: Vec2,
     vel: Vec2,
@@ -28,32 +31,40 @@ struct Node {
 }
 
 impl Graph {
-    /// Notes that link or are linked (unlinked notes are left out), placed on a spiral.
-    pub(crate) fn new(notes: &[Note]) -> Self {
-        let mut idx = vec![usize::MAX; notes.len()];
+    /// Notes that link or are linked and the PDFs they link to (unlinked ones are left out),
+    /// placed on a spiral.
+    pub(crate) fn new(vault: &Path, notes: &[Note]) -> Self {
+        let mut idx = HashMap::new();
         let (mut nodes, mut edges) = (Vec::<Node>::new(), vec![]);
-        for (a, b) in link_edges(notes) {
-            for i in [a, b] {
-                if idx[i] == usize::MAX {
-                    idx[i] = nodes.len();
+        let links = link_edges(notes)
+            .into_iter()
+            .map(|(a, b)| (notes[a].path.clone(), notes[b].path.clone()))
+            .chain(pdf_edges(vault, notes));
+        for (a, b) in links {
+            let [a, b] = [a, b].map(|path| {
+                let i = *idx.entry(path).or_insert_with_key(|path: &PathBuf| {
                     let k = nodes.len() as f32;
+                    let pdf = is_pdf(path);
+                    let name = if pdf {
+                        path.file_name()
+                    } else {
+                        path.file_stem()
+                    };
                     nodes.push(Node {
-                        path: notes[i].path.clone(),
-                        name: notes[i]
-                            .path
-                            .file_stem()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .into_owned(),
+                        path: path.clone(),
+                        pdf,
+                        name: name.unwrap_or_default().to_string_lossy().into_owned(),
                         // golden-angle spiral: an even, overlap-free start
                         pos: Vec2::angled(k * 2.4) * 30.0 * k.sqrt(),
                         vel: Vec2::ZERO,
                         degree: 0,
                     });
-                }
-                nodes[idx[i]].degree += 1;
-            }
-            edges.push((idx[a], idx[b]));
+                    nodes.len() - 1
+                });
+                nodes[i].degree += 1;
+                i
+            });
+            edges.push((a, b));
         }
         Self {
             nodes,
@@ -201,7 +212,12 @@ impl Notefy {
             } else {
                 p.muted
             };
-            painter.circle_filled(at, radius(n), color);
+            if n.pdf {
+                let square = egui::Rect::from_center_size(at, Vec2::splat(radius(n) * 1.8));
+                painter.rect_filled(square, 1.0, color);
+            } else {
+                painter.circle_filled(at, radius(n), color);
+            }
             if zoom > 0.6 || lit.contains(&i) {
                 painter.text(
                     at + Vec2::new(0.0, radius(n) + 3.0),
@@ -216,12 +232,13 @@ impl Notefy {
                 );
             }
         }
+        let pdfs = g.nodes.iter().filter(|n| n.pdf).count();
         painter.text(
             rect.left_top() + Vec2::new(16.0, 12.0),
             Align2::LEFT_TOP,
             format!(
-                "{} notes · {} links  —  scroll to zoom, drag to move",
-                g.nodes.len(),
+                "{} notes · {pdfs} PDFs · {} links  —  scroll to zoom, drag to move",
+                g.nodes.len() - pdfs,
                 g.edges.len()
             ),
             FontId::proportional(12.0),
@@ -232,10 +249,13 @@ impl Notefy {
             ui.ctx().request_repaint();
         }
         if let Some((path, new_tab)) = to_open {
-            self.graph = None;
-            if new_tab {
+            if is_pdf(&path) {
+                self.open_pdf(ui.ctx(), path);
+            } else if new_tab {
+                self.graph = None;
                 self.open_new_tab(path);
             } else {
+                self.graph = None;
                 self.open(path);
             }
         }
@@ -251,14 +271,16 @@ mod tests {
         let v = std::env::temp_dir().join(format!("notefy-graph-{}", std::process::id()));
         let _ = fs::remove_dir_all(&v);
         fs::create_dir_all(&v).unwrap();
-        fs::write(v.join("hub.md"), "[[a]] [[b]] [[c]]").unwrap();
+        fs::write(v.join("hub.md"), "[[a]] [[b]] [[c]] [[d.pdf]]").unwrap();
         for n in ["a", "b", "c", "alone"] {
             fs::write(v.join(format!("{n}.md")), "").unwrap();
         }
+        fs::write(v.join("d.pdf"), "").unwrap();
         let mut notes = vec![];
         scan_dir(&v, &v, &mut notes);
-        let mut g = Graph::new(&notes);
-        assert_eq!((g.nodes.len(), g.edges.len()), (4, 3)); // "alone" left out
+        let mut g = Graph::new(&v, &notes);
+        assert_eq!((g.nodes.len(), g.edges.len()), (5, 4)); // "alone" left out
+        assert!(g.nodes.iter().any(|n| n.pdf && n.name == "d.pdf"));
         let steps = (0..2000).take_while(|_| g.step()).count();
         assert!(steps < 2000, "layout never settled");
         for &(a, b) in &g.edges {

@@ -25,7 +25,7 @@ pub(crate) struct ShareDialog {
     whole_vault: bool,
     /// Require an access code on top of the link.
     code: bool,
-    /// Visitors may edit (read-only otherwise).
+    /// People who download it may send edits for review.
     edit: bool,
     /// Index into `EXPIRY_UNITS` (0 = never expires) and how many of that unit.
     expiry_unit: usize,
@@ -72,7 +72,9 @@ impl Notefy {
                     path,
                     text,
                     base_mtime,
-                } => self.take_web_edit(path, text, &base_mtime),
+                } => {
+                    self.take_edit(path, text, &base_mtime, true);
+                }
                 Event::Created(s) => {
                     ctx.copy_text(s.url.clone());
                     let code = if s.code.is_empty() {
@@ -88,7 +90,13 @@ impl Notefy {
                         d.busy = false;
                     }
                 }
+                Event::Downloaded(dir) => self.downloaded(&dir),
+                Event::ReviewSent => self.review_sent(),
+                Event::Reviews(vault, reviews) => self.got_reviews(&vault, reviews),
                 Event::Error(e) => {
+                    if let Some(d) = &mut self.downloads {
+                        d.busy = false;
+                    }
                     if let Some(d) = &mut self.share {
                         d.busy = false;
                         d.links.get_or_insert_default();
@@ -102,19 +110,28 @@ impl Notefy {
         }
     }
 
-    /// Bring in a note edited through a share link without losing anything: take the web
-    /// text if our copy is unchanged since we uploaded it, else keep ours and save the web
-    /// version next to it as "<name> (web edit).md".
-    fn take_web_edit(&mut self, path: PathBuf, text: String, base_mtime: &str) {
+    /// Bring in a note edited through a share link (`web`) or in a review without losing
+    /// anything: take the text if our copy is unchanged since we uploaded it, else keep ours and
+    /// save the edit next to it as "<name> (web edit).md" / "<name> (review).md".
+    /// False if the note is gone or the text couldn't be saved.
+    pub(crate) fn take_edit(
+        &mut self,
+        path: PathBuf,
+        text: String,
+        base_mtime: &str,
+        web: bool,
+    ) -> bool {
         let Ok(local) = fs::read_to_string(&path) else {
-            return; // deleted here meanwhile; the delete reaches the cloud on its own
+            return false; // deleted here meanwhile; the delete reaches the cloud on its own
         };
+        let what = if web { "web edit" } else { "review" };
         let open_dirty = self.current.as_ref() == Some(&path) && self.dirty;
-        let force = |app: &Self, p: &Path| {
+        // a review doesn't show what is in the cloud, so it must not replace web edits there
+        let push = |app: &Self, p: &Path| {
             app.cloud(Job::Push {
                 vault: app.vault.clone(),
                 path: p.to_path_buf(),
-                force: true,
+                force: web,
             })
         };
         let name = path
@@ -123,24 +140,24 @@ impl Notefy {
             .to_string_lossy()
             .into_owned();
         if local == text && !open_dirty {
-            force(self, &path); // same text: just mark the cloud copy as seen
+            push(self, &path); // same text: just mark the cloud copy as seen
         } else if !open_dirty && cloud::mtime_ms(&path) == base_mtime {
             if let Err(e) = fs::write(&path, &text) {
-                self.flash(format!("Can't save web edits to {name}: {e}"));
-                return;
+                self.flash(format!("Can't save {what}s to {name}: {e}"));
+                return false;
             }
             if self.current.as_ref() == Some(&path) {
                 self.buffer = text;
             }
-            force(self, &path);
-            self.flash(format!("Got web edits to {name}"));
+            push(self, &path);
+            self.flash(format!("Got {what}s to {name}"));
         } else {
             let mut i = 0;
             let copy = loop {
                 let n = if i == 0 {
-                    format!("{name} (web edit).md")
+                    format!("{name} ({what}).md")
                 } else {
-                    format!("{name} (web edit {i}).md")
+                    format!("{name} ({what} {i}).md")
                 };
                 let p = path.with_file_name(n);
                 if !p.exists() {
@@ -149,17 +166,18 @@ impl Notefy {
                 i += 1;
             };
             if let Err(e) = fs::write(&copy, &text) {
-                self.flash(format!("Can't save web edits to {name}: {e}"));
-                return;
+                self.flash(format!("Can't save {what}s to {name}: {e}"));
+                return false;
             }
             self.refresh();
             self.cloud_push(&copy);
-            force(self, &path);
+            push(self, &path);
             self.flash(format!(
-                "{name} was also edited on the web, saved as {}",
+                "{name} has changed here too, the {what} is saved as {}",
                 copy.display()
             ));
         }
+        true
     }
 
     /// The Share modal: what to share, who can open it, editing, and the existing links.
@@ -218,7 +236,7 @@ impl Notefy {
                     section(ui, "PERMISSION");
                     ui.checkbox(&mut d.edit, "Allow editing");
                     ui.label(
-                        RichText::new("Off: visitors can only read. Web edits come back into Notefy when you open the note.")
+                        RichText::new("People with an invitation code can download it. On: they can send you their edits to review. Off: they can't send anything.")
                             .size(12.0)
                             .color(p.muted),
                     );
@@ -257,7 +275,7 @@ impl Notefy {
                                 format!("{}  {note_name}", icon::FILE)
                             };
                             let who = if d.code { "access code" } else { "anyone with the link" };
-                            let perm = if d.edit { "can edit" } else { "read only" };
+                            let perm = if d.edit { "edits by review" } else { "read only" };
                             let secs = expiry_secs(d.expiry_unit, d.expiry_amount);
                             let ends = if secs == 0 { "no expiry".into() } else { format!("expires in {}", human(secs)) };
                             ui.add(egui::Label::new(RichText::new(format!("{what}  ·  {who}  ·  {perm}  ·  {ends}")).size(12.5).color(p.muted)).truncate());
@@ -362,9 +380,9 @@ fn share_row(ui: &mut egui::Ui, p: &Palette, s: &ShareInfo, stop: &mut Option<St
         });
     });
     let access = match (s.edit, s.code.is_empty()) {
-        (true, true) => "Anyone with the link can edit",
+        (true, true) => "Anyone with the link · edits by review",
         (false, true) => "Anyone with the link can read",
-        (true, false) => "Code required · can edit",
+        (true, false) => "Code required · edits by review",
         (false, false) => "Code required · read only",
     };
     let now = std::time::SystemTime::now()
@@ -389,7 +407,7 @@ fn expiry_secs(unit: usize, amount: u32) -> u64 {
 }
 
 /// Rough duration for people: the two largest units, e.g. "2d 3h", "45m", "under a minute".
-fn human(secs: u64) -> String {
+pub(crate) fn human(secs: u64) -> String {
     let parts: Vec<String> = [(604_800, "w"), (86_400, "d"), (3600, "h"), (60, "m")]
         .iter()
         .scan(secs, |left, &(n, u)| {

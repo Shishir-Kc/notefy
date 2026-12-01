@@ -43,6 +43,14 @@ impl Notefy {
                 if icon_button(ui, icon::PDF, "Source: your PDFs", on).clicked() {
                     self.open_source();
                 }
+                let tip = match self.reviews.len() {
+                    0 => "Downloads: notes shared with you, reviews".into(),
+                    n => format!("Downloads ({n} to review)"),
+                };
+                let on = self.downloads.is_some() || !self.reviews.is_empty();
+                if icon_button(ui, icon::DOWNLOAD, &tip, on).clicked() {
+                    self.open_downloads();
+                }
                 if icon_button(ui, icon::HELP, "Help", self.help.is_some()).clicked() {
                     self.help = Some(0);
                 }
@@ -140,7 +148,7 @@ impl Notefy {
                     self.graph = if on {
                         None
                     } else {
-                        Some(Graph::new(&self.notes))
+                        Some(Graph::new(&self.vault, &self.notes))
                     };
                 }
                 let any_open = !self.expanded.is_empty();
