@@ -2,7 +2,7 @@
 //! (back/forward, breadcrumb, bookmark toggle, "more" menu with Insert/Delete).
 
 use super::sidebar::DragItem;
-use super::widgets::{ICON_BTN, TabClick, icon_button, icon_button_at, tabs, truncated};
+use super::widgets::{ICON_BTN, TabClick, icon_button, icon_button_at, move_tab, tabs, truncated};
 use super::*;
 use crate::{icon, theme::*};
 use eframe::egui::{self, RichText, Stroke};
@@ -31,9 +31,13 @@ impl Notefy {
         let titles: Vec<String> = self
             .tabs
             .iter()
-            .map(|t| {
-                let name = t.path.as_ref().and_then(|t| t.file_stem());
-                name.map_or("New tab".into(), |s| s.to_string_lossy().into_owned())
+            .map(|t| match t.view {
+                Some(View::Graph) => "Graph".into(),
+                Some(View::Todo) => "TO-DO".into(),
+                None => {
+                    let name = t.path.as_ref().and_then(|t| t.file_stem());
+                    name.map_or("New tab".into(), |s| s.to_string_lossy().into_owned())
+                }
             })
             .collect();
         let (click, x) = tabs(ui, x, &titles, self.active, "Close tab (Ctrl+W)");
@@ -62,6 +66,9 @@ impl Notefy {
         match click {
             Some(TabClick::Close(i)) => self.close_tab(i),
             Some(TabClick::Switch(i)) => self.switch_tab(i),
+            Some(TabClick::Move(from, to)) => {
+                move_tab(&mut self.tabs, &mut self.active, from, to);
+            }
             None if new_tab => self.new_tab(),
             None => {
                 if let Some(item) = dropped {
@@ -350,6 +357,51 @@ mod tests {
         assert_eq!(app.tabs.len(), 2);
         drop_on_plus(&mut app, root.join("a.md")); // open already: its tab
         assert_eq!((app.tabs.len(), app.active), (2, 0));
+
+        // tabs are dragged to another place; the open one stays open
+        app.new_tab();
+        app.switch_tab(0);
+        let names = |app: &Notefy| -> Vec<String> {
+            let name = |t: &Tab| t.path.as_ref().map(|p| p.file_stem().unwrap().to_owned());
+            let name = |t| name(t).map_or("".into(), |n| n.to_string_lossy().into_owned());
+            app.tabs.iter().map(name).collect()
+        };
+        let drag = |app: &mut Notefy, from: f32, to: f32| {
+            let at = |x| pos2(x, 23.0);
+            let button = |x, pressed| E::PointerButton {
+                pos: at(x),
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            run(app, vec![E::PointerMoved(at(from))]);
+            run(app, vec![button(from, true)]);
+            run(app, vec![E::PointerMoved(at((from + to) / 2.0))]);
+            run(app, vec![E::PointerMoved(at(to))]);
+            run(app, vec![button(to, false)]);
+        };
+        assert_eq!(names(&app), ["a", "", "b"]);
+        drag(&mut app, 500.0, 300.0); // the third to the second place
+        assert_eq!(
+            (names(&app), app.active),
+            (Vec::from(["a", "b", ""].map(String::from)), 0)
+        );
+        drag(&mut app, 50.0, 880.0); // the first past the end
+        assert_eq!(
+            (names(&app), app.active),
+            (Vec::from(["b", "", "a"].map(String::from)), 2)
+        );
+        drag(&mut app, 50.0, 300.0);
+        assert_eq!(
+            (names(&app), app.active),
+            (Vec::from(["", "b", "a"].map(String::from)), 2)
+        );
+        drag(&mut app, 500.0, 520.0); // within its place
+        assert_eq!(
+            (names(&app), app.active),
+            (Vec::from(["", "b", "a"].map(String::from)), 2)
+        );
+        assert_eq!(app.current, Some(root.join("a.md")));
         fs::remove_dir_all(&root).unwrap();
     }
 }

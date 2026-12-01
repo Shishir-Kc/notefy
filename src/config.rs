@@ -14,6 +14,11 @@ pub(crate) fn home() -> PathBuf {
 }
 
 pub(crate) fn config_file(name: &str) -> PathBuf {
+    // tests must never change the user's settings
+    if cfg!(test) {
+        let dir = format!("notefy-test-config-{}", std::process::id());
+        return std::env::temp_dir().join(dir).join(name);
+    }
     let base = std::env::var("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|_| home().join(".config"));

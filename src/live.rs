@@ -4,6 +4,7 @@
 //! line, inline ones at the cursor, so you can still edit them.
 
 use crate::math::{Formula, Math};
+use crate::tasks::{self, Task};
 use eframe::egui::{
     Color32, FontFamily, FontId, Stroke,
     text::{LayoutJob, LayoutSection, TextFormat},
@@ -26,6 +27,9 @@ pub struct Theme {
     /// font sizes.
     pub baseline: f32,
     pub math: Math,
+    /// The tasks `{name}` can mean, and their colors by status.
+    pub tasks: Rc<[Task]>,
+    pub task_colors: [Color32; 3],
 }
 
 impl Theme {
@@ -694,7 +698,7 @@ impl Writer<'_> {
         self.push(&s[two..], hidden);
     }
 
-    /// Inline markdown: **bold**, *italic*, `code`, ~~strike~~, ==mark==, [[wiki]], [text](url).
+    /// Inline markdown: **bold**, *italic*, `code`, ~~strike~~, ==mark==, [[wiki]], [text](url), {task}.
     fn inline(&mut self, s: &str, f: &TextFormat) {
         let th = self.th;
         let mut i = 0;
@@ -740,6 +744,26 @@ impl Writer<'_> {
                         ),
                     }
                     handled = Some(m.len);
+                }
+            } else if rest.starts_with('{') {
+                if let Some(end) = rest.find('}')
+                    && let Some(task) = tasks::find(&th.tasks, &rest[1..end])
+                {
+                    self.push(&s[plain..i], f.clone());
+                    let line_show = {
+                        let near = self.cursor_near(rest, end + 1);
+                        std::mem::replace(&mut self.show, near)
+                    };
+                    let color = th.task_colors[task.status as usize];
+                    let name = TextFormat {
+                        underline: Stroke::new(2.0, color),
+                        ..f.clone()
+                    };
+                    self.marker("{", f);
+                    self.push(&rest[1..end], name);
+                    self.marker("}", f);
+                    self.show = line_show;
+                    handled = Some(end + 1);
                 }
             } else if rest.starts_with("[[") {
                 if let Some(end) = rest[2..].find("]]") {
@@ -961,6 +985,26 @@ pub fn link_query(src: &str, at: usize) -> Option<(usize, &str)> {
     (!q.contains(['\n', '[', ']', '|'])).then_some((open, q))
 }
 
+/// If the cursor (byte `at`) is right after an unclosed `{query` that may name a task, return
+/// (byte offset of `{`, query). Not in code or LaTeX, where braces are common.
+pub fn task_query(src: &str, at: usize) -> Option<(usize, &str)> {
+    let before = &src[..at];
+    let line = before.rsplit('\n').next()?;
+    let open = line.rfind('{')?;
+    let q = &line[open + 1..];
+    let word_start = line[..open]
+        .chars()
+        .next_back()
+        .is_none_or(|c| c.is_whitespace() || c == '(');
+    let fences = before
+        .lines()
+        .filter(|l| l.trim_start().starts_with("```"))
+        .count();
+    let in_code = fences % 2 == 1 || line.matches('`').count() % 2 == 1;
+    let ok = word_start && !q.contains('}') && !q.starts_with(' ');
+    (ok && !in_code && !in_math(src, at)).then(|| (at - q.len() - 1, q))
+}
+
 /// Targets of every `[[target]]`, `[[target|label]]` or `[[target#heading]]` in `src`.
 pub fn wikilinks(src: &str) -> Vec<&str> {
     let mut out = vec![];
@@ -979,15 +1023,15 @@ pub fn wikilinks(src: &str) -> Vec<&str> {
     out
 }
 
-/// Where every link in `src` leads, as clicking it would (some may come twice).
-pub fn links(src: &str) -> Vec<LinkHit> {
+/// Where every link in `src` leads, as clicking it would, and its byte range.
+pub fn links(src: &str) -> Vec<(LinkHit, Range<usize>)> {
     let (mut out, mut at) = (vec![], 0);
     while let Some(o) = src[at..].find('[') {
         // past the `[`: a link right before it may end there
         at += o + 1;
         if let Some((hit, span)) = link_at(src, at) {
-            out.push(hit);
             at = at.max(span.end);
+            out.push((hit, span));
         }
     }
     out
@@ -1056,6 +1100,11 @@ mod tests {
                 ctx: Default::default(),
                 cache: Default::default(),
             },
+            tasks: Rc::new([Task {
+                name: "Büro a".into(),
+                status: tasks::Status::InProgress,
+            }]),
+            task_colors: [Color32::RED, Color32::ORANGE, Color32::GREEN],
         }
     }
 
@@ -1064,7 +1113,7 @@ mod tests {
     fn layout_preserves_text() {
         let src = "# Title\n\nSome **bold**, *it*, `code`, ~~x~~, ==hl== and [[Note|alias]] + [a](http://x).\n\
                    - item\n- [ ] todo\n- [x] done\n1. one\n> quote\n---\n```rust\nlet a_b = 1;\n```\nsnake_case_name **unclosed\nü **ñ** é\n\n| A | Bé |\n|---|:-:|\n| 1 |  |\n| x | y | extra |\n\n\
-                   Inline $x^2$, $é$, \\$5 $\\nope$ **$a_1$**\n$$\n\n\\frac{a}{b}\n$$\n  $$y$$ \n$$z$$ text\n$$ open";
+                   Inline $x^2$, $é$, \\$5 $\\nope$ **$a_1$**\n$$\n\n\\frac{a}{b}\n$$\n  $$y$$ \n$$z$$ text\n$$ open\n# {büro A} {gone} **{Büro a}** {open";
         for reveal in [None, Some(0..=0), Some(0..=20)] {
             let job = layout(src, reveal, Some(5..5), &th(), 500.0);
             assert_eq!(job.text, src);
@@ -1250,6 +1299,46 @@ mod tests {
         assert!(web_url("  ").is_none());
         assert!(!is_web_link("file:///etc") && !is_web_link("a.md"));
         assert!(can_link("a (b) ü") && !can_link("a\nb") && !can_link("a]"));
+    }
+
+    #[test]
+    fn task_references() {
+        let src = "x {büro A} {gone} `{Büro a}`";
+        let underlined = |cursor| {
+            let job = layout(src, None, cursor, &th(), 500.0);
+            assert_eq!(job.text, src);
+            let lines = job
+                .sections
+                .iter()
+                .filter(|s| s.format.underline.width > 0.0);
+            lines
+                .map(|s| {
+                    (
+                        &src[s.byte_range.start.0..s.byte_range.end.0],
+                        s.format.underline.color,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(underlined(None), [("büro A", Color32::ORANGE)]);
+        assert_eq!(underlined(Some(4..4)), [("büro A", Color32::ORANGE)]);
+
+        let query = |s: &str| task_query(s, s.len()).map(|(o, q)| (o, q.to_string()));
+        assert_eq!(query("é {bü"), Some((3, "bü".into())));
+        assert_eq!(query("{"), Some((0, "".into())));
+        for s in [
+            "{a}",
+            "{a\n",
+            "{ a",
+            "$\\frac{",
+            "x^{",
+            "`{",
+            "fn() {",
+            "```\n{\n{",
+        ] {
+            assert_eq!(query(s).is_some(), s == "fn() {", "{s}");
+        }
+        assert_eq!(task_query("$$ {a $$", 5), None);
     }
 
     #[test]

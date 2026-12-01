@@ -1,6 +1,6 @@
 //! Graph view: notes as dots, linked PDFs as squares, links as lines, laid out by a small force
-//! simulation. Shown in place of the editor; click a dot to open its note (Ctrl/middle-click: new
-//! tab), a square to open its PDF beside the graph.
+//! simulation. In a tab of its own; click a dot to open its note in another tab, a square to open
+//! its PDF beside the graph.
 
 use super::*;
 use eframe::egui::{Align2, FontId, Sense, Vec2};
@@ -75,6 +75,16 @@ impl Graph {
         }
     }
 
+    /// Show what is still there the way `old` did.
+    fn like(mut self, old: &Self) -> Self {
+        (self.pan, self.zoom) = (old.pan, old.zoom);
+        let places: HashMap<_, _> = old.nodes.iter().map(|n| (&n.path, n.pos)).collect();
+        for n in &mut self.nodes {
+            n.pos = places.get(&n.path).copied().unwrap_or(n.pos);
+        }
+        self
+    }
+
     /// One layout step (repulsion, link springs, pull to the centre). True while moving.
     // shortcut: O(n²) repulsion, smooth up to ~1–2k linked notes; use a grid/Barnes–Hut beyond.
     fn step(&mut self) -> bool {
@@ -111,6 +121,15 @@ impl Graph {
 }
 
 impl Notefy {
+    /// Read the links again.
+    pub(crate) fn build_graph(&mut self) {
+        let new = Graph::new(&self.vault, &self.notes);
+        self.graph = Some(match self.graph.take() {
+            Some(old) => new.like(&old),
+            None => new,
+        });
+    }
+
     /// Draw the graph in the editor area (pan: drag, zoom: scroll).
     pub(crate) fn graph_view(&mut self, ui: &mut egui::Ui) {
         let p = self.pal();
@@ -170,9 +189,8 @@ impl Notefy {
         let mut to_open = None;
         if let Some(i) = hovered {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            let new_tab = resp.middle_clicked() || ui.input(|i| i.modifiers.command);
             if resp.clicked() || resp.middle_clicked() {
-                to_open = Some((g.nodes[i].path.clone(), new_tab));
+                to_open = Some(g.nodes[i].path.clone());
             }
         }
 
@@ -248,15 +266,11 @@ impl Notefy {
         if g.step() || g.dragging.is_some() {
             ui.ctx().request_repaint();
         }
-        if let Some((path, new_tab)) = to_open {
+        if let Some(path) = to_open {
             if is_pdf(&path) {
                 self.open_pdf(ui.ctx(), path);
-            } else if new_tab {
-                self.graph = None;
-                self.open_new_tab(path);
             } else {
-                self.graph = None;
-                self.open(path);
+                self.open_new_tab(path);
             }
         }
     }
@@ -290,6 +304,13 @@ mod tests {
                 "link length {d}"
             );
         }
+        // built again, what is still linked stays in its place
+        fs::write(v.join("hub.md"), "[[a]] [[alone]]").unwrap();
+        (g.pan, g.zoom) = (Vec2::splat(7.0), 2.0);
+        let new = Graph::new(&v, &notes).like(&g);
+        assert_eq!((new.pan, new.zoom, new.nodes.len()), (g.pan, 2.0, 3));
+        let place = |g: &Graph| g.nodes.iter().find(|n| n.name == "hub").unwrap().pos;
+        assert_eq!(place(&new), place(&g));
         fs::remove_dir_all(&v).unwrap();
     }
 }

@@ -31,11 +31,14 @@ cargo run --release -- ~/notes # or point it at any folder
 ## Features
 - **Obsidian-style layout**: sidebar (files / search / bookmarks), browser-style tabs, back/forward + breadcrumb bar, editable inline title, word count in the corner
 - **Vault**: open any folder (vault name at the bottom-left) — scanned recursively into a collapsible tree; remembered in `~/.config/notefy/vault`
-- **File tree**: new note / new folder (next to the open note), A→Z / Z→A sort, graph view of `[[linked]]` notes and PDFs, collapse/expand all, drag & drop to move, hover trash to delete; Ctrl+click, middle-click or drag a note onto `+` to open it in a new tab
-- **Tabs**: each tab has its own back/forward history; `+` opens an empty tab; middle-click or × closes
+- **File tree**: new note / new folder (next to the open note), A→Z / Z→A sort, graph view of `[[linked]]` notes and PDFs (in its own tab), collapse/expand all, drag & drop to move, hover trash to delete; Ctrl+click, middle-click or drag a note onto `+` to open it in a new tab
+- **Tabs**: each tab has its own back/forward history; `+` opens an empty tab; drag a tab to reorder; middle-click or × closes
 - **Live preview editor**: Markdown is styled in place as you type; line markers (`#`, `>`) only show on the line you are editing, inline ones (`**`, links, math) only where the cursor is
 - **Math**: LaTeX between `$…$` (in text) or `$$…$$` (own lines), typeset in place; click a formula to edit it. ⋯ → Insert math expression searches 1,000+ expressions (or takes your own LaTeX); Help (? in the sidebar) documents them
 - `[[Wiki links]]`: type `[[` for note and PDF suggestions (↑↓, Enter/Tab, Esc); click a link to open it in a new tab (a missing note is created next to the one linking it; `[[Folder/Note]]` starts at the vault), `[text](note.md)` does the same, Ctrl+click to preview it; Ctrl+K adds a web link, to the selected words if there are any
+- **TO-DO board** (checklist icon above the file tree, in its own tab): tasks in Open, In progress and Completed; type one or press Ctrl+V to add what you copied (a task per line), drag it to another column. `{task}` in a note (type `{` for suggestions) is underlined in red, yellow or green, by how far the task is. Kept in `.notefy/tasks.md` in the vault, never shared
+- **References follow**: renaming or moving a note or folder asks whether to update the links to it (Yes / No, and "Remember my choice", which is kept in `~/.config/notefy/update_references`: delete it to be asked again)
+- **Guide**: an animated tour covers the window when Notefy is first opened; `?` → Show the guide plays it again (`docs/guide.html`)
 - **Reading mode** (book icon above a note, Ctrl+E, per tab): the note is read-only and fully rendered; clicking any link opens it in a new tab, Ctrl+click previews it
 - **PDFs**: the Source popup (PDF icon in the sidebar) copies them into `Source/` and finds them by name, as does Ctrl+Space; click one, or a `[[file.pdf]]` / `[text](file.pdf)` link, to read it beside the note, each PDF in a tab of its own; drag the edge to resize, Ctrl+scroll to zoom, right-drag to move, left-drag and Ctrl+C to copy text
 - **Websites**: click a `[text](https://…)` link to use that page beside the note, in a tab next to the PDFs; the tab stays on it, other links don't open. A YouTube video opens as just its player. Ctrl+click opens your own browser. Needs Chromium, Chrome, Brave, Edge or Vivaldi on Linux (run without a window, with a profile of its own in `~/.local/share/notefy`); elsewhere links open in your browser
@@ -58,6 +61,8 @@ All of them are listed in Help (? in the sidebar).
 | Alt+1 … Alt+9 | Go to that tab: a PDF's with the mouse on the PDFs, a note's elsewhere or after typing |
 | Alt+← / Alt+→ | Back / forward |
 | Ctrl+\\ | Show / hide sidebar |
+| Ctrl+V on the TO-DO board | Add the copied lines as open tasks |
+| ← / →, Delete on a clicked task | Move it to another column / delete it |
 | Ctrl+P | Show / hide PDFs and websites (Source popup if none is open) |
 | Ctrl+E | Toggle reading mode |
 | Ctrl+K | Add a web link at the cursor or to the selected words |

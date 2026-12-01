@@ -26,6 +26,8 @@ impl Notefy {
                 ctx: ctx.clone(),
                 cache: self.formulas.clone(),
             },
+            tasks: self.tasks.clone(),
+            task_colors: p.task,
         }
     }
 
@@ -99,7 +101,7 @@ impl Notefy {
 
         let theme = self.live_theme(&ctx);
 
-        // `[[query` right before the cursor -> suggestion popup. Esc already dropped
+        // `[[query` or `{query` right before the cursor -> suggestion popup. Esc already dropped
         // focus this pass (egui does that first), hence "had focus last frame" too.
         let had_focus = focused || (!reading && ctx.memory(|m| m.had_focus_last_frame(id)));
         let raw_query = egui::text_edit::TextEditState::load(&ctx, id)
@@ -107,7 +109,9 @@ impl Notefy {
             .filter(|r| had_focus && r.primary.index == r.secondary.index)
             .and_then(|r| {
                 let at = char_to_byte(&self.buffer, r.primary.index.0);
-                live::link_query(&self.buffer, at).map(|(start, q)| (start, at, q.to_string()))
+                live::link_query(&self.buffer, at)
+                    .or_else(|| live::task_query(&self.buffer, at))
+                    .map(|(start, _)| (start, at, self.buffer[start..at].to_string()))
             });
         if raw_query.is_none() {
             self.link.dismissed = None;
@@ -117,12 +121,26 @@ impl Notefy {
         if let Some((_, _, q)) = &query
             && self.link.last_query.as_deref() != Some(q)
         {
-            self.link.results = if q.trim().is_empty() {
-                self.notes.iter().take(50).map(|n| n.path.clone()).collect()
-            } else {
-                search_notes(&self.notes, q)
+            self.link.results = match q.strip_prefix("[[") {
+                Some(q) => {
+                    let mut files = if q.trim().is_empty() {
+                        self.notes.iter().take(50).map(|n| n.path.clone()).collect()
+                    } else {
+                        search_notes(&self.notes, q)
+                    };
+                    add_pdfs(&mut files, &self.vault, q);
+                    files.into_iter().map(Suggestion::File).collect()
+                }
+                None => {
+                    let q = q[1..].trim().to_lowercase();
+                    self.tasks
+                        .iter()
+                        .filter(|t| t.name.to_lowercase().contains(&q))
+                        .cloned()
+                        .map(Suggestion::Task)
+                        .collect()
+                }
             };
-            add_pdfs(&mut self.link.results, &self.vault, q);
             self.link.last_query = Some(q.clone());
             self.link.sel = 0;
         }
@@ -408,24 +426,40 @@ impl Notefy {
                                             .max_height(list_h)
                                             .min_scrolled_height(list_h)
                                             .show(ui, |ui| {
-                                                for (i, path) in
+                                                for (i, item) in
                                                     self.link.results.iter().enumerate()
                                                 {
-                                                    let pdf = is_pdf(path);
-                                                    let name = if pdf {
-                                                        path.file_name()
-                                                    } else {
-                                                        path.file_stem()
-                                                    }
-                                                    .unwrap_or_default()
-                                                    .to_string_lossy();
-                                                    let folder = path
-                                                        .parent()
-                                                        .and_then(|d| {
-                                                            d.strip_prefix(&self.vault).ok()
-                                                        })
-                                                        .map(|d| d.to_string_lossy().into_owned())
-                                                        .unwrap_or_default();
+                                                    let (name, hint, ic, task) = match item {
+                                                        Suggestion::File(path) => {
+                                                            let pdf = is_pdf(path);
+                                                            let name = if pdf {
+                                                                path.file_name()
+                                                            } else {
+                                                                path.file_stem()
+                                                            }
+                                                            .unwrap_or_default()
+                                                            .to_string_lossy();
+                                                            let folder = path
+                                                                .parent()
+                                                                .and_then(|d| {
+                                                                    d.strip_prefix(&self.vault).ok()
+                                                                })
+                                                                .map(|d| d.to_string_lossy())
+                                                                .unwrap_or_default();
+                                                            let ic = if pdf {
+                                                                icon::PDF
+                                                            } else {
+                                                                icon::FILE
+                                                            };
+                                                            (name, folder, ic, None)
+                                                        }
+                                                        Suggestion::Task(t) => (
+                                                            t.name.as_str().into(),
+                                                            t.status.label().into(),
+                                                            icon::TODO,
+                                                            Some(p.task[t.status as usize]),
+                                                        ),
+                                                    };
                                                     let active = i == self.link.sel;
                                                     let (rect, r) = ui.allocate_exact_size(
                                                         egui::vec2(ui.available_width(), ROW),
@@ -443,16 +477,16 @@ impl Notefy {
                                                             rect.center().y,
                                                         ),
                                                         egui::Align2::CENTER_CENTER,
-                                                        if pdf { icon::PDF } else { icon::FILE },
+                                                        ic,
                                                         FontId::proportional(14.0),
-                                                        color,
+                                                        task.unwrap_or(color),
                                                     );
                                                     // folder hint tells same-named notes apart
                                                     note_row_text(
                                                         ui,
                                                         &r,
                                                         rect.left() + 32.0..rect.right() - 10.0,
-                                                        (&name, &folder),
+                                                        (&name, &hint),
                                                         (14.5, color),
                                                         active,
                                                     );
@@ -460,7 +494,7 @@ impl Notefy {
                                                         r.scroll_to_me(None);
                                                     }
                                                     if r.clicked() {
-                                                        chosen = Some(path.clone());
+                                                        chosen = Some(item.clone());
                                                     }
                                                 }
                                             });
@@ -482,8 +516,8 @@ impl Notefy {
                 ctx.memory_mut(|m| m.request_focus(id));
             }
         }
-        if let (Some(path), Some((start, end, _))) = (chosen, &query) {
-            self.complete_link(&ctx, *start, *end, &path);
+        if let (Some(item), Some((start, end, _))) = (chosen, &query) {
+            self.complete_link(&ctx, *start, *end, &item);
         }
         if let Some(t) = preview {
             self.show_preview(&ctx, &t);
@@ -530,22 +564,24 @@ impl Notefy {
         }
     }
 
-    /// Replace the typed `[[query` (bytes `start..end`) with a link to `path`.
-    pub(crate) fn complete_link(
+    /// Replace the typed `[[query` or `{query` (bytes `start..end`) with a reference to `item`.
+    fn complete_link(
         &mut self,
         ctx: &egui::Context,
         start: usize,
         mut end: usize,
-        path: &Path,
+        item: &Suggestion,
     ) {
-        if self.buffer[end..].starts_with("]]") {
-            end += 2;
-        }
-        let link = if is_pdf(path) {
-            pdf_wikilink(&self.vault, &self.base_dir(), path)
-        } else {
-            wikilink(&self.notes, path)
+        let (link, close) = match item {
+            Suggestion::File(f) if is_pdf(f) => {
+                (pdf_wikilink(&self.vault, &self.base_dir(), f), "]]")
+            }
+            Suggestion::File(f) => (wikilink(&self.notes, f), "]]"),
+            Suggestion::Task(t) => (format!("{{{}}}", t.name), "}"),
         };
+        if self.buffer[end..].starts_with(close) {
+            end += close.len();
+        }
         let (a, b) = (
             self.buffer[..start].chars().count(),
             self.buffer[..end].chars().count(),
@@ -967,7 +1003,7 @@ mod tests {
     }
 
     #[test]
-    fn link_popup_offers_pdfs() {
+    fn popup_offers_pdfs_and_tasks() {
         let dir = std::env::temp_dir().join(format!("notefy-linkpdf-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("Source")).unwrap();
@@ -994,7 +1030,10 @@ mod tests {
         frame(&mut app, vec![]);
         frame(&mut app, vec![egui::Event::Text("[[my pap".into())]);
         frame(&mut app, vec![]);
-        assert_eq!(app.link.results, [dir.join("Source/My Paper.pdf")]);
+        assert_eq!(
+            app.link.results,
+            [Suggestion::File(dir.join("Source/My Paper.pdf"))]
+        );
         let enter = egui::Event::Key {
             key: Key::Enter,
             physical_key: None,
@@ -1002,8 +1041,19 @@ mod tests {
             repeat: false,
             modifiers: Default::default(),
         };
-        frame(&mut app, vec![enter]);
+        frame(&mut app, vec![enter.clone()]);
         assert_eq!(app.buffer, "[[My Paper.pdf]]");
+
+        // tasks, too
+        app.tasks = std::rc::Rc::new([crate::tasks::Task {
+            name: "Write it".into(),
+            status: crate::tasks::Status::Open,
+        }]);
+        frame(&mut app, vec![egui::Event::Text(" {wri".into())]);
+        frame(&mut app, vec![]);
+        assert_eq!(app.link.results.len(), 1);
+        frame(&mut app, vec![enter]);
+        assert_eq!(app.buffer, "[[My Paper.pdf]] {Write it}");
 
         // each of two with the same name gets a link that opens it
         for f in ["Source/Twin.pdf", "Other/Twin.pdf"] {

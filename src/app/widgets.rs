@@ -1,5 +1,6 @@
 //! Small shared widgets: Obsidian-style icon buttons and truncated labels.
 
+use super::sidebar::drag_text;
 use crate::icon;
 use crate::theme::DARK;
 use eframe::egui::{
@@ -137,10 +138,25 @@ const TAB_CLOSE_MIN: f32 = 60.0;
 pub(crate) enum TabClick {
     Switch(usize),
     Close(usize),
+    /// Dragged from its place to another (`move_tab`).
+    Move(usize, usize),
+}
+
+/// Move a tab; `active` stays on the one it is.
+pub(crate) fn move_tab<T>(tabs: &mut Vec<T>, active: &mut usize, from: usize, to: usize) {
+    let tab = tabs.remove(from);
+    tabs.insert(to, tab);
+    if *active == from {
+        *active = to;
+    } else if (from + 1..=to).contains(active) {
+        *active -= 1;
+    } else if (to..from).contains(active) {
+        *active += 1;
+    }
 }
 
 /// Browser-style tabs across the `ui` from `x` on, leaving room for a button after them.
-/// Returns what was clicked and where the tabs end.
+/// Returns what was clicked or dragged and where the tabs end.
 pub(crate) fn tabs(
     ui: &mut egui::Ui,
     mut x: f32,
@@ -154,7 +170,8 @@ pub(crate) fn tabs(
     let n = titles.len();
     let room = strip.right() - x - ICON_BTN - 16.0;
     let tab_w = (room / n as f32).clamp(TAB_MIN, TAB_MAX);
-    let mut click = None;
+    let start = x;
+    let (mut click, mut drag) = (None, None);
     for (i, title) in titles.iter().enumerate() {
         let r = egui::Rect::from_min_max(
             egui::pos2(x, strip.top() + 6.0),
@@ -162,8 +179,18 @@ pub(crate) fn tabs(
         );
         x += tab_w;
         let resp = ui
-            .allocate_rect(r, egui::Sense::click())
+            .allocate_rect(r, egui::Sense::click_and_drag())
             .on_hover_text(title);
+        let left = egui::PointerButton::Primary;
+        if (resp.dragged_by(left) || resp.drag_stopped_by(left))
+            && let Some(pos) = resp.interact_pointer_pos()
+        {
+            let to = (((pos.x - start) / tab_w).max(0.0) as usize).min(n - 1);
+            drag = Some((i, to));
+            if resp.drag_stopped() && to != i {
+                click = Some(TabClick::Move(i, to));
+            }
+        }
         let active = i == active_tab;
         let painter = ui.painter();
         if active {
@@ -229,6 +256,16 @@ pub(crate) fn tabs(
             click = Some(TabClick::Close(i));
         } else if resp.clicked() {
             click = Some(TabClick::Switch(i));
+        }
+    }
+    if let Some((from, to)) = drag {
+        drag_text(ui, p, &titles[from]);
+        if from != to {
+            // where it will be put
+            let edge = start + tab_w * (to + usize::from(to > from)) as f32;
+            let line = egui::Stroke::new(2.0, p.link);
+            let y = strip.top() + 6.0..=strip.bottom();
+            ui.painter().vline(edge, y, line);
         }
     }
     (click, x)

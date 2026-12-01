@@ -124,7 +124,7 @@ impl Notefy {
             egui::vec2(w, 40.0),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
-                let icons = 5.0;
+                let icons = 6.0;
                 ui.add_space(((w - icons * ICON_BTN - (icons - 1.0) * 4.0) / 2.0).max(0.0));
                 if icon_button(ui, icon::NEW_NOTE, "New note (Ctrl+N)", false).clicked() {
                     self.new_note();
@@ -140,16 +140,13 @@ impl Notefy {
                 if icon_button(ui, icon::SORT, tip, self.sort_desc).clicked() {
                     self.sort_desc = !self.sort_desc;
                 }
-                let on = self.graph.is_some();
-                if icon_button(ui, icon::GRAPH, "Graph view: linked notes", on).clicked() {
-                    // the graph reads notes from disk: flush the open note's unsaved links first
-                    self.commit_title();
-                    self.save();
-                    self.graph = if on {
-                        None
-                    } else {
-                        Some(Graph::new(&self.vault, &self.notes))
-                    };
+                let graph = self.view() == Some(View::Graph);
+                if icon_button(ui, icon::GRAPH, "Graph view: linked notes", graph).clicked() {
+                    self.open_view(View::Graph);
+                }
+                let todo = self.view() == Some(View::Todo);
+                if icon_button(ui, icon::TODO, "TO-DO: your tasks", todo).clicked() {
+                    self.open_view(View::Todo);
                 }
                 let any_open = !self.expanded.is_empty();
                 let (ic, tip) = if any_open {
@@ -481,10 +478,7 @@ fn row_button(
 
 /// Floating label that follows the pointer while dragging a tree item.
 fn drag_label(ui: &egui::Ui, p: &Palette) {
-    let (Some(item), Some(pos)) = (
-        egui::DragAndDrop::payload::<DragItem>(ui.ctx()),
-        ui.ctx().pointer_latest_pos(),
-    ) else {
+    let Some(item) = egui::DragAndDrop::payload::<DragItem>(ui.ctx()) else {
         return;
     };
     let name = item
@@ -492,17 +486,24 @@ fn drag_label(ui: &egui::Ui, p: &Palette) {
         .file_name()
         .map(|n| n.to_string_lossy())
         .unwrap_or_default();
-    let painter = ui.ctx().layer_painter(egui::LayerId::new(
-        egui::Order::Tooltip,
-        egui::Id::unique("notefy-dnd-preview"),
-    ));
     let ic = if item.0.is_dir() {
         icon::FOLDER
     } else {
         icon::FILE
     };
-    let galley =
-        painter.layout_no_wrap(format!("{ic}  {name}"), FontId::proportional(13.0), p.text);
+    drag_text(ui, p, &format!("{ic}  {name}"));
+}
+
+/// Floating text that follows the pointer.
+pub(crate) fn drag_text(ui: &egui::Ui, p: &Palette, text: &str) {
+    let Some(pos) = ui.ctx().pointer_latest_pos() else {
+        return;
+    };
+    let painter = ui.ctx().layer_painter(egui::LayerId::new(
+        egui::Order::Tooltip,
+        egui::Id::unique("notefy-dnd-preview"),
+    ));
+    let galley = truncated(ui, text, 13.0, p.text, 300.0);
     let r = egui::Rect::from_min_size(pos + egui::vec2(14.0, 6.0), galley.size())
         .expand2(egui::vec2(8.0, 4.0));
     painter.rect(

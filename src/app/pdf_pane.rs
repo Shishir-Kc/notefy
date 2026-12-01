@@ -2,7 +2,7 @@
 //! below each other, zoom (Ctrl+scroll), right-drag moves them, left-drag selects text to copy.
 
 use super::web_pane::WebPane;
-use super::widgets::{ICON_BTN, TabClick, icon_button, icon_button_at, tabs, truncated};
+use super::widgets::{ICON_BTN, TabClick, icon_button, icon_button_at, move_tab, tabs, truncated};
 use super::*;
 use crate::{
     icon,
@@ -241,6 +241,9 @@ impl Notefy {
         }
         match click {
             Some(TabClick::Switch(i)) => self.switch_pdf(i),
+            Some(TabClick::Move(from, to)) => {
+                move_tab(&mut self.pdfs, &mut self.pdf_at, from, to);
+            }
             Some(TabClick::Close(i)) => self.close_pdf(i),
             None if add => self.open_source(),
             None => {}
