@@ -64,10 +64,7 @@ impl Notefy {
     }
 
     fn guide_was_seen(&self) {
-        // tests have no config of their own
-        if !cfg!(test) {
-            write_config(config_file("guide_seen"), "1");
-        }
+        write_config(config_file("guide_seen"), "1");
     }
 
     /// Draw the guide over the whole window.

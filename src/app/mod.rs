@@ -1227,8 +1227,6 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         let v = root.join("vault");
         fs::create_dir_all(&v).unwrap();
-        // SAFETY: the only test that touches config; keeps it out of the real ~/.config
-        unsafe { std::env::set_var("XDG_CONFIG_HOME", root.join("config")) };
         for n in ["a", "b", "c"] {
             fs::write(v.join(format!("{n}.md")), n).unwrap();
         }
