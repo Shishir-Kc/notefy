@@ -51,6 +51,7 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ),
             ("Alt+← / Alt+→", "Back / forward"),
             ("Middle-click a tab", "Close it"),
+            ("Drag a tab", "Move it to another place"),
             ("Ctrl+scroll over a PDF", "Zoom it"),
             ("Right-drag a PDF", "Move it"),
             ("Drag over a PDF, Ctrl+C", "Select and copy its text"),
@@ -78,7 +79,8 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
     (
         "Links and title",
         &[
-            ("[[", "Suggest notes to link"),
+            ("[[", "Suggest notes and PDFs to link"),
+            ("{", "Suggest tasks to refer to"),
             ("↑ / ↓, Enter or Tab", "Suggestions: choose, insert"),
             ("Click a link", "Open the note in a new tab"),
             ("Ctrl+click a [[link]]", "Preview the note"),
@@ -96,6 +98,12 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Ctrl++ / Ctrl+-", "Zoom in / out"),
             ("Ctrl+0", "Normal size"),
             ("Scroll / drag in the graph", "Zoom / move"),
+            ("Ctrl+V on the TO-DO board", "Add the copied lines as tasks"),
+            ("Drag a task", "Move it to another column"),
+            (
+                "← / →, Delete on a clicked task",
+                "Move it to another column / delete it",
+            ),
         ],
     ),
 ];
@@ -150,7 +158,7 @@ impl Notefy {
         let Some(mut shown) = self.help else { return };
         let p = self.pal();
         let math = self.live_theme(ctx).math;
-        let mut close = false;
+        let (mut close, mut guide) = (false, false);
         let modal = egui::Modal::new(egui::Id::unique("notefy-help-modal"))
             // from the top: centring would use last frame's size
             .area(
@@ -177,6 +185,7 @@ impl Notefy {
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         close = ui.button("Close").clicked();
+                        guide = ui.button("Show the guide").clicked();
                     });
                 });
                 ui.add_space(10.0);
@@ -247,7 +256,8 @@ impl Notefy {
                     });
                 });
             });
-        close |= modal.should_close();
+        close |= modal.should_close() || guide;
+        self.guide_due |= guide;
         self.help = (!close).then_some(shown);
     }
 

@@ -24,12 +24,15 @@ cargo clippy           # keep it warning-free (two old `manual_strip` ones in li
 | `src/app/editor.rs` | Inline title + live-preview editor: `[[` suggestion popup, link click (new tab, PDFs in the pane) / Ctrl+click (preview), insert at cursor, image insert, table grid lines, empty "New tab" page. |
 | `src/app/header.rs` | Tab strip (a note dropped on + opens in a new tab); nav bar (back/forward, breadcrumb, reading-mode and bookmark toggles, ⋯ menu with Insert image/table and Delete). |
 | `src/app/sidebar.rs` | View switcher (files/search/bookmarks), tree toolbar, file tree with drag-and-drop, bookmarks list, vault switcher with the version. |
-| `src/app/graph.rs` | Graph view of `[[links]]` and linked PDFs (force layout, pan/zoom, click to open), drawn in place of the editor. |
+| `src/app/graph.rs` | Graph view of `[[links]]` and linked PDFs (force layout, pan/zoom, click to open), in a tab of its own. |
+| `src/app/todo.rs` | TO-DO board (three columns, Ctrl+V adds, drag moves), in a tab of its own. |
+| `src/app/references.rs` | "Update references?" popup after a rename or move (the answer can be remembered: `update_references`). |
 | `src/app/share.rs` | Share dialog (note or whole vault, link or access code, read-only on the web; "Allow editing" = downloaders may send reviews, checked by the Worker) and applying cloud events, incl. edits (reviews, web edits from older versions; taken if our copy is unchanged, else saved as `<name> (web edit).md`). |
 | `src/app/downloads.rs` | Downloads dialog: copy a share link's notes to `<vault>/Downloads/`, send edits of them for review, accept/reject reviews of our notes (`take_edit` in `share.rs`). |
 | `src/app/source.rs` | Source popup: the vault's PDFs by name, adding one (copied to `<vault>/Source/`). PDFs are never in the file tree. |
 | `src/app/pdf_pane.rs` | PDF pane beside the note: tabs, scroll, zoom, right-drag, text selection; asks `pdf.rs` for one visible page at a time. |
 | `src/app/web_pane.rs` | Websites in the same pane (`Pane::Web`): draws the browser's pictures, forwards mouse and keys, keeps the tab on the linked page. YouTube videos open as the embedded player (`live::youtube_embed`). |
+| `src/app/guide.rs`, `docs/guide.html` | Animated user guide (one HTML file, built in), over the whole window on the first start and from Help. Shown by `browser.rs`, else the desktop's browser. |
 | `src/app/invite.rs` | Invitation code dialog (turns the cloud on); its entry points show only while the cloud is off. |
 | `src/app/dialogs.rs` | Ctrl+Space search modal (notes, and PDFs by name), delete confirmation, "New folder" prompt. |
 | `src/app/web_link.rs` | "Add link" popup (Ctrl+K) at the cursor: text and URL, or only the URL for selected words. |
@@ -37,9 +40,11 @@ cargo clippy           # keep it warning-free (two old `manual_strip` ones in li
 | `src/app/help.rs` | Help modal (shortcuts, math expression docs) and the "Insert math expression" search. |
 | `src/app/widgets.rs` | Shared widgets: `icon_button`, `truncated` labels, the `tabs` strip of notes and PDFs. |
 | `src/live.rs` | Markdown → styled `LayoutJob` (no egui widgets), link detection (`link_at`, `link_query`). Pure functions, well tested. |
+| `src/tasks.rs` | The to-do list: `<vault>/.notefy/tasks.md`, names unique so `{name}` in a note (`live.rs` underlines it by status) means one task. No UI. |
 | `src/math.rs` | LaTeX formulas (`$…$`, `$$…$$`) → cached textures via RaTeX. `live.rs` hides the source and leaves a gap, `editor.rs` (`draw_formulas`) paints over it. |
 | `src/math_ref.rs` | The math expression list (`assets/math.txt`) and its search. A test typesets every entry. |
 | `src/vault.rs` | Disk side: `scan_dir` (tree + note list), `watch` (files changed from outside), `move_path`, `search_notes`, where links lead (`find_note`, `linked_note`, `new_note_path`, `find_pdf`), PDFs (`find_pdfs`, `add_source`). No UI. |
+| `src/references.rs` | Links that follow what they lead to: resolved before a rename, rewritten so they lead there again, checked by resolving. No UI. |
 | `src/cloud.rs` | Worker thread talking to `backend/`: uploads on save/rename/move/delete, pulls web edits on open, share-link API. Off until `redeem` swaps an invitation code for `~/.config/notefy/cloud` (token + API addresses, 0600). No UI. |
 | `src/browser.rs` | Runs the installed Chromium headless (DevTools protocol over a pipe) for `web_pane.rs`; Linux only, `None` elsewhere. No UI. |
 | `src/pdf.rs` | Opens a PDF, draws its pages and reads their text (hayro) on a worker thread. No UI. |
@@ -76,7 +81,8 @@ Keep that pattern: new UI piece → new file in `src/app/`, methods on `Notefy`.
 - **Don't call `live::layout` inside `fonts_mut`**: it may typeset formulas, which deadlocks.
 - **Never mutate `self` while a borrow from a UI closure is live** — collect the action
   (e.g. `pending_link`, `chosen`, `to_open`) and apply it after the closure.
-- **Tabs:** `tabs` is never empty and `current == tabs[active].path`. Only `load()` changes
+- **Tabs:** the graph and the TO-DO board are tabs with a `view` and no note (`open_view`); opening a
+  note from one uses another tab. `tabs` is never empty and `current == tabs[active].path`. Only `load()` changes
   the open note — go through `open`/`switch_tab`/`step_history`/`close_tab`, outside `mod.rs` never set
   `current` by hand. Anything that renames, moves or deletes files must call
   `remap_paths` so tabs, their history, bookmarks and open PDFs follow (see `rename_current`,

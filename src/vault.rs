@@ -169,7 +169,12 @@ pub(crate) fn find_pdf(vault: &Path, dir: &Path, target: &str) -> Option<PathBuf
 }
 
 /// `find_pdf`, knowing the vault's files.
-fn pdf_among(files: &[PathBuf], vault: &Path, dir: &Path, target: &str) -> Option<PathBuf> {
+pub(crate) fn pdf_among(
+    files: &[PathBuf],
+    vault: &Path,
+    dir: &Path,
+    target: &str,
+) -> Option<PathBuf> {
     let raw = link_path(target);
     let decoded = percent_decode(raw);
     for t in [raw, &decoded] {
@@ -545,7 +550,7 @@ pub(crate) fn pdf_edges(vault: &Path, notes: &[Note]) -> Vec<(PathBuf, PathBuf)>
             continue;
         };
         let dir = n.path.parent().unwrap_or(vault);
-        for Wiki(t) | Url(t) in crate::live::links(&text) {
+        for (Wiki(t) | Url(t), _) in crate::live::links(&text) {
             if is_pdf_link(&t)
                 && let Some(pdf) = pdf_among(&files, vault, dir, &t)
             {

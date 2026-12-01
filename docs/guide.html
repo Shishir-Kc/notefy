@@ -1,0 +1,406 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Notefy guide</title>
+<!-- Animated user guide, one file without dependencies. Notefy has it built in and shows it when
+     it is first opened (src/app/guide.rs); it also works in any browser. Each entry of SCENES is a
+     page: its text, the picture it starts with, and what happens in it. -->
+<style>
+:root {
+  --bg: #1e1e1e; --panel: #262626; --surface: #363636; --text: #f3efe6; --muted: #9a968e;
+  --border: #333; --link: #d9c49a; --open: #e06c75; --doing: #e5b84b; --done: #8fc379;
+}
+* { box-sizing: border-box; margin: 0; }
+html, body { height: 100%; }
+body {
+  background: radial-gradient(90% 80% at 70% 40%, #2b2823, #171716 70%);
+  color: var(--text); overflow: hidden;
+  font: 16px/1.6 "JetBrainsMono Nerd Font", "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+main {
+  height: calc(100% - 76px); max-width: 1500px; margin: auto; padding: 24px 4vw 0; gap: 4vw;
+  display: grid; grid-template-columns: minmax(250px, 1fr) 2.1fr; align-items: center;
+}
+#say h1 { font-size: clamp(24px, 2.6vw, 40px); line-height: 1.15; margin-bottom: 16px; }
+#say p { color: #cfcac0; font-size: clamp(14px, 1.15vw, 17px); }
+#say p + p { margin-top: 12px; }
+#say .keys { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-top: 22px; font-size: 13px; color: var(--muted); }
+.n { color: var(--link); font-size: 13px; margin-bottom: 10px; }
+kbd { font: inherit; background: var(--surface); color: var(--text); border-radius: 5px; padding: 2px 7px; border-bottom: 2px solid #111; }
+#say > * { animation: rise .5s both; }
+#say > :nth-child(3) { animation-delay: .1s; }
+#say > :nth-child(n+4) { animation-delay: .2s; }
+@keyframes rise { from { opacity: 0; transform: translateY(14px); } }
+@keyframes pop { from { opacity: 0; transform: scale(.94); } }
+@keyframes blink { 50% { opacity: 0; } }
+.frame { position: relative; width: 100%; aspect-ratio: 880 / 560; max-height: 100%; }
+/* always 880 × 560, scaled to the room there is */
+#stage { position: absolute; left: 0; top: 0; width: 880px; height: 560px; transform-origin: 0 0; font-size: 15px; }
+.win {
+  position: absolute; inset: 0; display: grid; grid-template: 38px 1fr / 190px 1fr; overflow: hidden;
+  background: var(--bg); border: 1px solid #444; border-radius: 10px; box-shadow: 0 30px 80px #000a;
+}
+.tools { grid-row: 1 / 3; background: var(--panel); border-right: 1px solid var(--border); padding: 8px; }
+.icons { display: flex; justify-content: center; gap: 6px; margin-bottom: 12px; }
+.icons i { width: 26px; height: 26px; border-radius: 4px; display: grid; place-items: center; color: var(--muted); }
+.icons i.on { background: var(--surface); color: var(--text); }
+svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.file { padding: 3px 12px; border-radius: 4px; font-size: 13px; color: #cfcac0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.file.on { background: var(--surface); color: var(--text); }
+.tabs { background: var(--panel); border-bottom: 1px solid var(--border); position: relative; padding: 6px 6px 0; }
+.tab { position: absolute; bottom: -1px; width: 132px; height: 32px; padding: 5px 12px; font-size: 13px; color: var(--muted); border-radius: 8px 8px 0 0; border: 1px solid transparent; transition: left .35s; white-space: nowrap; overflow: hidden; }
+.tab.on { background: var(--bg); color: var(--text); border-color: var(--border); border-bottom-color: var(--bg); }
+.tab.held { transition: none; z-index: 3; background: var(--surface); }
+.page { position: relative; overflow: hidden; display: flex; min-width: 0; }
+.note { flex: 1; padding: 24px 34px; min-width: 0; }
+.note h2 { font-size: 26px; line-height: 1.3; margin-bottom: 12px; }
+.line { min-height: 28px; line-height: 28px; white-space: pre-wrap; }
+.h { font-weight: bold; font-size: 24px; line-height: 40px; }
+.a { color: var(--link); border-bottom: 1px solid #d9c49a80; }
+.dim { color: var(--muted); }
+.t { border-bottom: 2px solid var(--c); transition: border-color .5s; }
+.caret::after { content: ""; display: inline-block; width: 2px; height: 1.1em; background: var(--text); vertical-align: -3px; animation: blink 1s steps(1) infinite; }
+.box { position: absolute; background: var(--panel); border: 1px solid #444; border-radius: 8px; padding: 8px; z-index: 5; animation: pop .25s both; box-shadow: 0 12px 34px #0009; font-size: 14px; }
+.row { display: flex; gap: 10px; justify-content: space-between; padding: 5px 10px; border-radius: 4px; white-space: nowrap; }
+.row.on { background: var(--surface); color: var(--link); }
+.row small { color: var(--muted); font-size: 12px; }
+.btn { display: inline-block; padding: 4px 14px; border-radius: 4px; background: var(--surface); }
+.btn.yes { background: var(--link); color: var(--bg); }
+.board { flex: 1; display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; padding: 14px; }
+.col { background: var(--panel); border-radius: 6px; padding: 10px; position: relative; }
+.col b { color: var(--c); font-size: 14px; display: block; margin-bottom: 10px; }
+.card { background: var(--bg); border-left: 3px solid var(--c); border-radius: 4px; padding: 8px 10px; font-size: 13px; margin-bottom: 6px; animation: pop .3s both; }
+.side { width: 0; border-left: 1px solid var(--border); background: #fff; color: #222; overflow: hidden; transition: width .6s; position: relative; }
+.side.in { width: 330px; }
+.side > div { position: absolute; inset: 0; width: 330px; padding: 22px; font: 13px/1.6 Georgia, serif; transition: opacity .4s; }
+.side .web { background: #f4f6fa; font-family: system-ui, sans-serif; }
+.side .vid { background: #000; color: #fff; display: grid; place-items: center; font-family: system-ui, sans-serif; }
+.vid u { width: 74px; height: 52px; border-radius: 14px; background: #f03; display: grid; place-items: center; text-decoration: none; font-size: 22px; }
+.vid s { position: absolute; left: 0; bottom: 0; height: 4px; background: #f03; width: 0; }
+.off { opacity: 0; }
+#mouse { position: absolute; left: 440px; top: 300px; z-index: 20; width: 22px; height: 22px; transition: left .7s cubic-bezier(.4,0,.2,1), top .7s cubic-bezier(.4,0,.2,1), opacity .3s; pointer-events: none; filter: drop-shadow(0 2px 3px #000); }
+#mouse svg { width: 22px; height: 22px; fill: #fff; stroke: #111; }
+#mouse.down { scale: .82; }
+#keys { position: absolute; right: 18px; bottom: 16px; z-index: 21; font-size: 20px; }
+#keys kbd { display: inline-block; padding: 6px 14px; animation: pop .2s both; box-shadow: 0 6px 20px #000a; }
+.cover { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; text-align: center; gap: 12px; }
+.cover .mark { font-size: 130px; line-height: 1; font-weight: bold; color: var(--link); animation: pop .9s both; }
+.cover .big { font-size: 46px; font-weight: bold; min-height: 70px; }
+.list { position: absolute; inset: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 6px 34px; align-content: center; padding: 10px; }
+.list div { display: flex; justify-content: space-between; align-items: center; background: #262626cc; border-radius: 6px; padding: 8px 14px; font-size: 14px; animation: rise .4s both; }
+nav { height: 76px; display: flex; gap: 10px; align-items: center; justify-content: center; }
+button { font: inherit; font-size: 14px; color: var(--text); background: var(--panel); border: 1px solid #444; border-radius: 6px; padding: 7px 16px; cursor: pointer; }
+button:hover { background: var(--surface); }
+button:disabled { opacity: .35; cursor: default; }
+button:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+button.go { background: var(--link); border-color: var(--link); color: var(--bg); font-weight: bold; }
+#dots { display: flex; }
+#dots button { border: 0; background: none; padding: 12px 4px; }
+#dots i { display: block; width: 20px; height: 4px; border-radius: 2px; background: #555; }
+#dots .on i { background: var(--link); }
+@media (max-width: 860px) {
+  main { grid-template-columns: 1fr; grid-template-rows: auto 1fr; gap: 14px; padding: 16px 16px 0; align-items: start; }
+  #say h1 { margin-bottom: 8px; }
+  #say p { font-size: 13px; line-height: 1.5; }
+  #say .keys { margin-top: 10px; }
+  #dots { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { *, ::after { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<main>
+  <section id="say" aria-live="polite"></section>
+  <div class="frame" id="frame" aria-hidden="true"><div id="stage"></div></div>
+</main>
+<nav aria-label="Guide">
+  <button id="back">Back</button>
+  <button id="pause" aria-label="Pause">Pause</button>
+  <div id="dots"></div>
+  <button id="next" class="go">Next</button>
+</nav>
+<script>
+'use strict';
+const svg = d => `<svg viewBox="0 0 16 16"><path d="${d}"/></svg>`;
+const ICON = {
+  note: svg('M4 2h5l3 3v9H4zM9 2v3h3'), folder: svg('M2 4h4l2 2h6v7H2z'), sort: svg('M5 3v10M3 11l2 2 2-2M11 13V3M9 5l2-2 2 2'),
+  graph: svg('M5 4v8M11 6c0 4-6 2-6 5M5 4a1 1 0 1 0 0-1M11 6a1 1 0 1 0 0-1M5 13a1 1 0 1 0 0-1'),
+  todo: svg('M2 4l1 1 2-2M2 8l1 1 2-2M2 12l1 1 2-2M8 4h6M8 8h6M8 12h6'), fold: svg('M4 4h9v9H4zM6 8.5h5'),
+};
+const TOOLS = ['note', 'folder', 'sort', 'graph', 'todo', 'fold'];
+const tab = (name, i, on) => `<div class="tab ${on ? 'on' : ''}" data-tab="${name}" style="left:${6 + i * 134}px">${name}</div>`;
+/** The app: its files, tabs (the first is open unless `on` says so) and what is on the page. */
+const app = ({ files = ['Ideas', 'Plan', 'Reading'], tabs = ['Plan'], on = 0, tool = '', page }) => `
+  <div class="win"><div class="tools"><div class="icons">${TOOLS.map(t => `<i class="${t === tool ? 'on' : ''}" data-tool="${t}">${ICON[t]}</i>`).join('')}</div>
+  ${files.map(f => `<div class="file ${f === tabs[on] ? 'on' : ''}" data-file="${f}">${f}</div>`).join('')}</div>
+  <div class="tabs">${tabs.map((t, i) => tab(t, i, i === on)).join('')}</div><div class="page">${page}</div></div>`;
+const note = (title, lines) => `<div class="note"><h2 id="title">${title}</h2>${lines.map(l => `<div class="line">${l}</div>`).join('')}</div>`;
+const col = (name, c, cards) => `<div class="col" data-col="${name}" style="--c:var(--${c})"><b>${name}</b>${cards.map(x => `<div class="card">${x}</div>`).join('')}</div>`;
+
+const SCENES = [
+  { title: 'Welcome to Notefy', text: ['Your notes are plain Markdown files in a folder of yours. Let us show you around: it takes about two minutes.'],
+    keys: [['→', 'next'], ['Space', 'pause'], ...(location.protocol === 'data:' ? [['Esc', 'skip']] : [])],
+    html: `<div class="cover"><div class="mark">N</div><div class="big"></div><div class="dim">notes that stay yours</div></div>`,
+    async play(s) { await s.sleep(700); await s.type('.big', 'Notefy', 130); await s.sleep(2500); } },
+
+  { title: 'Write, and it looks finished', text: ['Markdown is styled while you type. The marks only show where your cursor is.', 'Formulas go between $ signs. Everything is saved by itself.'],
+    keys: [['Ctrl+N', 'new note'], ['Ctrl+E', 'reading mode']],
+    html: app({ page: note('Plan', ['', '', '', '']) }),
+    async play(s) {
+      const L = s.all('.line');
+      const write = async (i, raw, done) => { await s.type(L[i], raw); await s.sleep(350); L[i].innerHTML = done; };
+      await write(0, '# This week', '<span class="h">This week</span>');
+      await write(1, 'Finish the **first draft** and send it', 'Finish the <b>first draft</b> and send it');
+      await write(2, '- read ==chapter 3==', '<span class="a" style="border:0">-</span> read <span style="background:#d9c49a44">chapter 3</span>');
+      await write(3, 'Remember $E = mc^2$', 'Remember <i style="font-family:Georgia,serif;font-size:19px">E = mc²</i>');
+    } },
+
+  { title: 'Link anything', text: ['Type [[ and pick a note or a PDF. A click on the link opens it in a tab, and makes the note if it isn’t there yet.'],
+    keys: [['[[', 'suggestions'], ['Ctrl+K', 'web link'], ['Ctrl+click', 'preview']],
+    html: app({ files: ['Ideas', 'Plan', 'Reading'], page: note('Plan', ['See ']) }),
+    async play(s) {
+      const l = s.one('.line');
+      await s.type(l, 'See [[rea');
+      const b = s.add('.page', `<div class="box" style="left:70px;top:112px;width:290px"><div class="row on">Reading</div><div class="row">Ready list.pdf<small>Source</small></div></div>`);
+      await s.sleep(1100); await s.key('Enter'); b.remove();
+      l.innerHTML = 'See <span class="a">Reading</span>';
+      await s.sleep(500); await s.click('.a');
+      s.all('.tab').forEach(t => t.classList.remove('on'));
+      s.add('.tabs', tab('Reading', 1, true));
+      s.one('.note').innerHTML = '<h2>Reading</h2><div class="line dim">Books to read this year</div>';
+    } },
+
+  { title: 'Rename freely', text: ['Rename a note by its title. Notefy asks whether the links to it should follow, and can remember your answer.'],
+    keys: [['Enter', 'rename'], ['Esc', 'keep the name']],
+    html: app({ tabs: ['Plan', 'Ideas'], page: note('Plan', ['', 'In <b>Ideas</b>: see <span class="a">Plan</span>']) }),
+    async play(s) {
+      const file = s.one('[data-file=Plan]'), t = s.one('.tab');
+      await s.click('#title'); await s.type('#title', 'Master plan');
+      await s.key('Enter'); t.textContent = file.textContent = 'Master plan';
+      const b = s.add('.page', `<div class="box" style="left:130px;top:170px;width:410px;padding:18px"><b>Update references?</b><p style="margin:8px 0 14px">Plan.md is now called Master plan.md. Do you want to update 1 reference in 1 note?</p><div class="dim" style="margin-bottom:12px">☐ Remember my choice</div><div style="text-align:right"><span class="btn" style="background:none">No</span> <span class="btn yes">Yes</span></div></div>`);
+      await s.sleep(1300); await s.click('.yes'); b.remove();
+      s.one('.a').textContent = 'Master plan';
+    } },
+
+  { title: 'Tabs, in your order', text: ['Open as much as you like, each tab has its own history. Drag a tab to where you want it.', 'Dropping a note from the file tree on + opens it in a new tab.'],
+    keys: [['Ctrl+T', 'new'], ['Ctrl+W', 'close'], ['Ctrl+Tab', 'next'], ['Alt+1…9', 'go to']],
+    html: app({ tabs: ['Plan', 'Ideas', 'Reading'], page: note('Plan', ['Three tabs are open.', 'Reading should come second.']) }),
+    async play(s) {
+      const r = s.one('[data-tab=Reading]');
+      await s.drag(r, s.one('[data-tab=Ideas]'), r);
+      r.style.left = '140px'; s.one('[data-tab=Ideas]').style.left = '274px';
+      r.style.transform = '';
+      await s.sleep(900);
+    } },
+
+  { title: 'Tasks on a board', text: ['The checklist icon opens the TO-DO board. Ctrl+V turns the lines you copied into tasks, and a drag moves them on.'],
+    keys: [['Ctrl+V', 'add'], ['← →', 'move'], ['Del', 'delete']],
+    html: app({ tabs: ['Plan', 'TO-DO'], on: 1, tool: 'todo', page: `<div class="board">${col('Open', 'open', ['Call Ana'])}${col('In progress', 'doing', [])}${col('Completed', 'done', ['Book room'])}</div>` }),
+    async play(s) {
+      await s.sleep(500); await s.key('Ctrl+V');
+      s.add('[data-col=Open]', '<div class="card">Write intro</div>');
+      const c = s.add('[data-col=Open]', '<div class="card">Fix chart</div>');
+      await s.sleep(800);
+      for (const to of ['In progress', 'Completed']) {
+        const column = s.one(`[data-col="${to}"]`);
+        await s.drag(c, column, c);
+        c.style.transform = ''; c.style.animation = 'none'; column.append(c);
+        await s.sleep(500);
+      }
+    } },
+
+  { title: 'Tasks in your notes', text: ['Type { to mention a task. Its underline shows how far it is: red is open, yellow is in progress, green is completed.'],
+    keys: [['{', 'suggestions']],
+    html: app({ page: note('Plan', ['Before Friday: ', '']) }),
+    async play(s) {
+      const l = s.one('.line');
+      await s.type(l, 'Before Friday: {fix');
+      const b = s.add('.page', `<div class="box" style="left:150px;top:112px;width:290px"><div class="row on">Fix chart<small>Open</small></div></div>`);
+      await s.sleep(1000); await s.key('Enter'); b.remove();
+      l.innerHTML = 'Before Friday: <span class="t" style="--c:var(--open)">Fix chart</span>';
+      const say = s.all('.line')[1];
+      for (const [c, w] of [['open', 'Open'], ['doing', 'In progress'], ['done', 'Completed']]) {
+        s.one('.t').style.setProperty('--c', `var(--${c})`);
+        say.innerHTML = `<span class="dim">on the board: </span><span style="color:var(--${c})">${w}</span>`;
+        await s.sleep(1200);
+      }
+    } },
+
+  { title: 'See how it connects', text: ['The graph shows your notes as dots and linked PDFs as squares. Drag them around, scroll to zoom, click one to open it.'],
+    keys: [['Scroll', 'zoom'], ['Drag', 'move']],
+    html: app({ tabs: ['Plan', 'Graph'], on: 1, tool: 'graph', page: '<svg id="g" viewBox="0 0 690 520" style="width:690px;height:520px;stroke:none"></svg>' }),
+    async play(s) {
+      const N = [['Plan', 340, 250], ['Ideas', 190, 150], ['Reading', 510, 160], ['Meetings', 180, 360], ['paper.pdf', 560, 330, 1], ['slides.pdf', 360, 430, 1], ['Budget', 70, 260]];
+      const E = [[0, 1], [0, 2], [0, 3], [2, 4], [0, 5], [1, 6], [3, 5]];
+      const g = s.one('#g');
+      const draw = k => {
+        const at = i => [345 + (N[i][1] - 345) * k, 260 + (N[i][2] - 260) * k];
+        g.innerHTML = E.map(([a, b]) => `<line x1="${at(a)[0]}" y1="${at(a)[1]}" x2="${at(b)[0]}" y2="${at(b)[1]}" stroke="#9a968e66"/>`).join('')
+          + N.map((n, i) => { const [x, y] = at(i), c = i ? '#9a968e' : '#d9c49a';
+            return (n[3] ? `<rect x="${x - 8}" y="${y - 8}" width="16" height="16" rx="1" fill="${c}"/>` : `<circle cx="${x}" cy="${y}" r="${i ? 8 : 12}" fill="${c}"/>`)
+              + `<text x="${x}" y="${y + 28}" text-anchor="middle" font-size="12" fill="#f3efe6">${n[0]}</text>`; }).join('');
+      };
+      for (let k = 0; k < 1; k += .025) { draw(1 - (1 - k) ** 3); await s.sleep(25); }
+      draw(1);
+      await s.move(s.one('rect')); await s.sleep(900);
+    } },
+
+  { title: 'Sources beside your note', text: ['PDFs, websites and YouTube videos open right next to what you write, in tabs of their own.', 'Websites need Chromium, Chrome, Brave, Edge or Vivaldi on Linux; elsewhere they open in your browser.'],
+    keys: [['Ctrl+P', 'show / hide'], ['Ctrl+scroll', 'zoom a PDF']],
+    html: app({ page: note('Plan', ['<span class="a" data-l="pdf">paper.pdf</span>', '<span class="a" data-l="web">a website</span>', '<span class="a" data-l="vid">a video</span>']) + `<div class="side"><div class="pdf"><b style="font-size:19px">On taking notes</b><br><br>Writing things down frees the mind. What is linked is found again, and what is found again can grow.<br><br>We compare three ways of keeping notes over a year, and what became of them.</div><div class="web off"><b style="font-size:22px">A website</b><p style="margin:10px 0">Read it while you write about it.</p><div style="height:120px;background:#cdd8ea;border-radius:8px"></div></div><div class="vid off"><u>▶</u><s></s></div></div>` }),
+    async play(s) {
+      for (const k of ['pdf', 'web', 'vid']) {
+        await s.click(`[data-l=${k}]`);
+        s.one('.side').classList.add('in');
+        s.all('.side > div').forEach(d => d.classList.toggle('off', !d.classList.contains(k)));
+        await s.sleep(1100);
+      }
+      await s.click('.vid u'); s.one('.vid u').style.opacity = 0;
+      for (let i = 0; i <= 40; i++) { s.one('.vid s').style.width = i + '%'; await s.sleep(30); }
+    } },
+
+  { title: 'Find it again', text: ['Search looks through names, text and meaning, so other words find the note, too. That happens on your computer.', 'Ctrl+F finds words in the open note.'],
+    keys: [['Ctrl+Space', 'search'], ['Ctrl+F', 'find here']],
+    html: app({ tabs: ['Ideas'], page: note('Ideas', ['']) }),
+    async play(s) {
+      await s.key('Ctrl+Space');
+      const b = s.add('.page', `<div class="box" style="left:100px;top:70px;width:480px;padding:12px"><div class="line" id="q"></div><div id="r"></div></div>`);
+      await s.type('#q', 'saving money', 90); await s.sleep(400);
+      for (const [n, why] of [['Plan', '…start saving money for…'], ['Budget', 'by meaning'], ['Cheap meals', 'by meaning']]) {
+        s.add('#r', `<div class="row ${n === 'Plan' ? 'on' : ''}">${n}<small>${why}</small></div>`); await s.sleep(450);
+      }
+      await s.sleep(900); await s.key('Enter'); b.remove();
+      s.one('#title').textContent = s.one('.tab').textContent = 'Plan';
+      s.all('.file').forEach(f => f.classList.toggle('on', f.dataset.file === 'Plan'));
+    } },
+
+  { title: 'Share and get edits back', text: ['Share a note or the whole vault by link or access code. People read it on the web, or download it into their Notefy and send you their edits for review.', 'Sharing needs an invitation code; without one nothing leaves your computer.'],
+    keys: [['More → Share', 'make a link'], ['Downloads', 'reviews']],
+    html: app({ page: note('Plan', ['The plan for <span id="w">spring</span>.']) }),
+    async play(s) {
+      let b = s.add('.page', `<div class="box" style="left:140px;top:120px;width:400px;padding:18px"><b>Share Plan</b><p style="margin:10px 0"><span id="allow">☐</span> Allow editing</p><span class="btn yes">Create link</span><div class="line dim" id="u"></div></div>`);
+      await s.sleep(500); await s.click('#allow'); s.one('#allow').textContent = '☑';
+      await s.click('.yes'); await s.type('#u', 'Link copied', 50); await s.sleep(900); b.remove();
+      b = s.add('.page', `<div class="box" style="left:140px;top:130px;width:400px;padding:18px"><b>Review</b><p style="margin:10px 0">The plan for <s style="color:var(--open)">spring</s> <span style="color:var(--done)">summer</span>.</p><span class="btn">Reject</span> <span class="btn yes">Accept</span></div>`);
+      await s.sleep(1100); await s.click('.yes'); b.remove();
+      s.one('#w').textContent = 'summer';
+    } },
+
+  { title: 'You’re ready', text: ['These are the keys worth knowing. All of them, and this guide, are under the ? in the sidebar.'],
+    keys: [],
+    html: `<div class="list">${[['New note', 'Ctrl+N'], ['Search', 'Ctrl+Space'], ['Link a note', '[['], ['Mention a task', '{'], ['Web link', 'Ctrl+K'], ['New tab', 'Ctrl+T'], ['Close tab', 'Ctrl+W'], ['Back', 'Alt+←'], ['Reading mode', 'Ctrl+E'], ['Find in note', 'Ctrl+F'], ['PDFs and websites', 'Ctrl+P'], ['Sidebar', 'Ctrl+\\'], ['Open a folder', 'Ctrl+O'], ['Bigger / smaller', 'Ctrl+ + / −']].map(([a, k], i) => `<div style="animation-delay:${i * 70}ms">${a}<kbd>${k}</kbd></div>`).join('')}</div>`,
+    async play(s) { await s.sleep(1500); } },
+];
+
+const $ = q => document.querySelector(q);
+const stage = $('#stage'), still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+let at = 0, run = 0, paused = false;
+
+/** What a scene can do; all of it stops when another one is shown. */
+function tools(id) {
+  const alive = () => { if (id !== run) throw 'stopped'; };
+  const sleep = async ms => {
+    alive();
+    if (still) return;
+    let last = performance.now();
+    while (ms > 0) {
+      await new Promise(requestAnimationFrame);
+      alive();
+      const now = performance.now();
+      if (!paused) ms -= now - last;
+      last = now;
+    }
+  };
+  const one = q => typeof q === 'string' ? stage.querySelector(q) : q;
+  const all = q => [...stage.querySelectorAll(q)];
+  const add = (q, html) => { const p = one(q); p.insertAdjacentHTML('beforeend', html); return p.lastElementChild; };
+  const spot = el => {
+    const r = one(el).getBoundingClientRect(), o = stage.getBoundingClientRect(), k = o.width / 880;
+    return [(r.left + r.width / 2 - o.left) / k, (r.top + r.height / 2 - o.top) / k];
+  };
+  const move = async (el, [x, y] = spot(el)) => {
+    const m = one('#mouse');
+    m.style.left = x + 'px'; m.style.top = y + 'px';
+    await sleep(800);
+    return m;
+  };
+  const click = async el => {
+    const m = await move(el);
+    m.classList.add('down'); await sleep(160); m.classList.remove('down'); await sleep(140);
+  };
+  /** Drag `el` to the middle of `to`; it follows the mouse. */
+  const drag = async (el, to) => {
+    const m = await move(el);
+    m.classList.add('down'); await sleep(250);
+    const a = spot(el), b = spot(to);
+    Object.assign(el.style, { transition: 'transform .7s cubic-bezier(.4,0,.2,1)', transform: `translate(${b[0] - a[0]}px, ${to === el ? 0 : Math.max(-60, Math.min(60, b[1] - a[1]))}px)`, zIndex: 9, position: getComputedStyle(el).position === 'static' ? 'relative' : '' });
+    await move(to, [b[0], a[1] + Math.max(-60, Math.min(60, b[1] - a[1]))]);
+    m.classList.remove('down');
+    el.style.transition = '';
+    await sleep(150);
+  };
+  const type = async (q, text, ms = 55) => {
+    const el = one(q);
+    let from = text.startsWith(el.textContent) ? el.textContent.length : 0;
+    el.classList.add('caret');
+    for (let i = from; i <= text.length; i++) { el.textContent = text.slice(0, i); await sleep(ms); }
+    el.classList.remove('caret');
+  };
+  const key = async k => {
+    const h = one('#keys');
+    h.innerHTML = `<kbd>${k}</kbd>`; await sleep(750); h.innerHTML = '';
+  };
+  return { sleep, one, all, add, move, click, drag, type, key };
+}
+
+const inApp = location.protocol === 'data:';
+async function show(i) {
+  at = Math.max(0, Math.min(SCENES.length - 1, i));
+  const id = ++run, s = SCENES[at], last = at === SCENES.length - 1;
+  $('#say').innerHTML = `<div class="n">${at + 1} / ${SCENES.length}</div><h1>${s.title}</h1>${s.text.map(t => `<p>${t}</p>`).join('')}`
+    + (s.keys.length ? `<div class="keys">${s.keys.map(([k, w]) => `<span><kbd>${k}</kbd> ${w}</span>`).join('')}</div>` : '');
+  stage.innerHTML = s.html + `<div id="mouse">${svg('M3 2l10 6-4.5 1L7 13.5z')}</div><div id="keys"></div>`;
+  $('#mouse').hidden = !s.html.includes('"win"');
+  $('#back').disabled = at === 0;
+  $('#next').textContent = !last ? 'Next' : inApp ? 'Start writing' : 'Start again';
+  document.querySelectorAll('#dots button').forEach((b, k) => { b.className = k === at ? 'on' : ''; b.setAttribute('aria-current', k === at); });
+  fit();
+  try {
+    const t = tools(id);
+    await s.play(t);
+    await t.sleep(2600);
+    if (!still && !last) show(at + 1);
+  } catch (e) { if (e !== 'stopped') throw e; }
+}
+function next() {
+  if (at < SCENES.length - 1) show(at + 1);
+  else if (inApp) document.title = 'notefy:start'; // Notefy closes the guide
+  else show(0);
+}
+function pause() {
+  paused = !paused;
+  $('#pause').textContent = paused ? 'Play' : 'Pause';
+  $('#pause').setAttribute('aria-label', paused ? 'Play' : 'Pause');
+}
+function fit() {
+  const f = $('#frame'), k = Math.min(f.clientWidth / 880, f.parentElement.clientHeight / 560, f.clientHeight / 560);
+  stage.style.transform = `scale(${k})`;
+  stage.style.left = (f.clientWidth - 880 * k) / 2 + 'px';
+}
+$('#dots').innerHTML = SCENES.map((s, i) => `<button aria-label="${s.title}" onclick="show(${i})"><i></i></button>`).join('');
+$('#back').onclick = () => show(at - 1);
+$('#next').onclick = next;
+$('#pause').onclick = pause;
+if (still) $('#pause').hidden = true;
+onresize = fit;
+onkeydown = e => {
+  if (e.key === 'ArrowRight') next();
+  else if (e.key === 'ArrowLeft') show(at - 1);
+  else if (e.key === ' ' && e.target.tagName !== 'BUTTON') { e.preventDefault(); pause(); }
+};
+show(0);
+</script>
+</body>
+</html>

@@ -12,6 +12,8 @@ pub(crate) struct Palette {
     pub(crate) accent: Color32,
     pub(crate) border: Color32,
     pub(crate) link: Color32,
+    /// Tasks that are open, in progress, completed (`Status as usize`).
+    pub(crate) task: [Color32; 3],
 }
 
 pub(crate) const DARK: Palette = Palette {
@@ -23,6 +25,11 @@ pub(crate) const DARK: Palette = Palette {
     accent: Color32::from_rgb(0xe8, 0xe2, 0xd4),
     border: Color32::from_rgb(0x33, 0x33, 0x33),
     link: Color32::from_rgb(0xd9, 0xc4, 0x9a), // warm latte
+    task: [
+        Color32::from_rgb(0xe0, 0x6c, 0x75),
+        Color32::from_rgb(0xe5, 0xb8, 0x4b),
+        Color32::from_rgb(0x8f, 0xc3, 0x79),
+    ],
 };
 
 pub(crate) fn apply_theme(ctx: &egui::Context) {
@@ -115,6 +122,7 @@ pub(crate) mod icon {
     pub const IMAGE: &str = "\u{eaea}";
     pub const DOWNLOAD: &str = "\u{eac2}";
     pub const PDF: &str = "\u{eaeb}";
+    pub const TODO: &str = "\u{eab3}";
     pub const TABLE: &str = "\u{ebb7}";
     pub const SHARE: &str = "\u{eb18}";
     pub const LINK: &str = "\u{eb15}";

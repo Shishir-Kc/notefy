@@ -13,7 +13,7 @@ fn bar_id() -> egui::Id {
 impl Notefy {
     /// Show the bar with its text selected, starting from the selected words if there are any.
     pub(crate) fn open_find(&mut self, ctx: &egui::Context) {
-        if self.current.is_none() || self.graph.is_some() {
+        if self.current.is_none() {
             return;
         }
         let (from, to) = self.cursor_bytes(ctx);

@@ -31,6 +31,8 @@ pub(crate) struct WebPane {
     /// The user clicked or typed since `home` was loaded: going elsewhere is their doing, before
     /// it is the site's (forwarding, adding a language, …).
     touched: bool,
+    /// Ours, so it may be no web address.
+    trusted: bool,
     /// The browser ended.
     gone: bool,
     /// The size it was told, and whether it was told to send pictures.
@@ -70,10 +72,7 @@ impl Notefy {
             self.switch_pdf(i);
             return;
         }
-        if self.browser.is_none() {
-            let wake = ctx.clone();
-            self.browser = browser::start(ctx.pixels_per_point(), move || wake.request_repaint());
-        }
+        self.start_browser(ctx);
         let Some(b) = &self.browser else {
             ctx.open_url(egui::OpenUrl::new_tab(url));
             return;
@@ -81,6 +80,14 @@ impl Notefy {
         let pane = WebPane::new(b.remote.clone(), b.open_page(), url);
         self.pdfs.push(Pane::Web(pane));
         self.switch_pdf(self.pdfs.len() - 1);
+    }
+
+    /// Start the browser unless it runs; afterwards there is none if it can't be.
+    pub(crate) fn start_browser(&mut self, ctx: &egui::Context) {
+        if self.browser.is_none() {
+            let wake = ctx.clone();
+            self.browser = browser::start(ctx.pixels_per_point(), move || wake.request_repaint());
+        }
     }
 
     /// Take in what the browser sent; without a page to show it ends.
@@ -102,10 +109,13 @@ impl Notefy {
                 .pdfs
                 .iter()
                 .position(|p| matches!(p, Pane::Web(w) if w.key == key));
-            let pane = at.and_then(|i| match &mut self.pdfs[i] {
-                Pane::Web(w) => Some(w),
-                Pane::Pdf(_) => None,
-            });
+            let pane = match at {
+                Some(i) => match &mut self.pdfs[i] {
+                    Pane::Web(w) => Some(w),
+                    Pane::Pdf(_) => None,
+                },
+                None => self.guide.as_mut().filter(|w| w.key == key),
+            };
             match (e, pane) {
                 (
                     Event::Attached {
@@ -152,10 +162,16 @@ impl Notefy {
                         }
                     }
                 }
-                (Event::Closed { .. }, Some(_)) => self.close_pdf(at.unwrap_or_default()),
+                (Event::Closed { .. }, Some(w)) => match at {
+                    Some(i) => self.close_pdf(i),
+                    None => w.gone = true,
+                },
                 (Event::Copied(t), _) if !t.is_empty() => ctx.copy_text(t),
                 (Event::Dialog(t), _) => self.flash(t.chars().take(200).collect::<String>()),
                 (Event::Gone, _) => {
+                    if let Some(w) = &mut self.guide {
+                        w.gone = true;
+                    }
                     for p in &mut self.pdfs {
                         if let Pane::Web(w) = p {
                             w.gone = true;
@@ -167,7 +183,7 @@ impl Notefy {
             }
         }
         // only the page that is seen sends pictures
-        let shown = (!self.pdf_hidden).then_some(self.pdf_at);
+        let shown = (!self.pdf_hidden && self.guide.is_none()).then_some(self.pdf_at);
         for (i, p) in self.pdfs.iter_mut().enumerate() {
             if let Pane::Web(w) = p
                 && Some(i) != shown
@@ -177,7 +193,10 @@ impl Notefy {
             }
         }
         let web = |p: &Pane| matches!(p, Pane::Web(_));
-        if !self.pdfs.iter().any(web) && !self.pdf_leaving.as_ref().is_some_and(web) {
+        if !self.pdfs.iter().any(web)
+            && self.guide.is_none()
+            && !self.pdf_leaving.as_ref().is_some_and(web)
+        {
             self.browser = None;
         }
     }
@@ -194,6 +213,7 @@ impl WebPane {
             link: url.into(),
             home: url.into(),
             touched: false,
+            trusted: false,
             gone: false,
             size: Vec2::ZERO,
             casting: false,
@@ -202,6 +222,31 @@ impl WebPane {
             down: 0,
             click: (0.0, pos2(0.0, 0.0), 0),
         }
+    }
+
+    /// The user guide, `url` being all of it.
+    pub(crate) fn guide(remote: Remote, key: u64, url: &str) -> Self {
+        let mut pane = Self::new(remote, key, url);
+        pane.trusted = true;
+        pane
+    }
+
+    pub(crate) fn id(&self) -> egui::Id {
+        egui::Id::unique("notefy-web").with(self.key)
+    }
+
+    /// The browser ended or closed it.
+    pub(crate) fn ended(&self) -> bool {
+        self.gone
+    }
+
+    pub(crate) fn drawn(&self) -> bool {
+        self.picture.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn end(&mut self) {
+        self.gone = true;
     }
 
     /// One without a browser.
@@ -230,7 +275,7 @@ impl WebPane {
         self.tell("Emulation.setFocusEmulationEnabled", on); // a blinking cursor
         let pages = json!({ "patterns": [{ "urlPattern": "*", "resourceType": "Document" }] });
         self.tell("Fetch.enable", pages);
-        if live::is_web_link(&self.link) {
+        if self.trusted || live::is_web_link(&self.link) {
             self.go(&self.link);
         }
     }
@@ -300,6 +345,11 @@ impl WebPane {
                     .inner_margin(Margin::symmetric(8, 0)),
             )
             .show(ui, |ui| ui.horizontal_centered(|ui| self.bar(ui, p)));
+        self.page(ui, p);
+    }
+
+    /// Draw the page.
+    pub(crate) fn page(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let view = ui.available_rect_before_wrap();
         if self.gone || self.picture.is_none() {
             let text = if self.gone {
@@ -341,7 +391,7 @@ impl WebPane {
             let at = Rect::from_min_size(view.min, *size);
             ui.painter_at(view).image(t.id(), at, uv, Color32::WHITE);
         }
-        let id = egui::Id::unique("notefy-web").with(self.key);
+        let id = self.id();
         let r = ui.interact(view, id, egui::Sense::click_and_drag());
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::WebView, true, self.title()));
         self.mouse(ui, &r);

@@ -6,13 +6,16 @@ mod downloads;
 mod editor;
 mod find;
 mod graph;
+mod guide;
 mod header;
 mod help;
 mod invite;
 mod pdf_pane;
+mod references;
 mod share;
 mod sidebar;
 mod source;
+mod todo;
 mod updates;
 mod web_link;
 mod web_pane;
@@ -82,6 +85,10 @@ pub(crate) struct Notefy {
     pending_delete: Option<PathBuf>,
     /// User picked "Don't remind me again".
     skip_delete_confirm: bool,
+    /// Update references to what is renamed? (`None` = ask)
+    update_references: Option<bool>,
+    /// Waiting for the answer to that.
+    ref_updates: Vec<references::RefUpdate>,
     search: SearchState,
     /// Search text highlighted in the open note, until it is edited, left or Esc is pressed.
     find: Option<String>,
@@ -95,8 +102,11 @@ pub(crate) struct Notefy {
     semantic: Semantic,
     /// Typeset math formulas.
     formulas: crate::math::Cache,
-    /// Link graph shown instead of the editor (`None` = closed; opening a note closes it).
+    /// Link graph, as last shown in its tab.
     graph: Option<Graph>,
+    /// The vault's tasks, and the one being typed on the board.
+    tasks: std::rc::Rc<[crate::tasks::Task]>,
+    new_task: String,
     /// When to start the background indexing after launch (`None` = started).
     index_at: Option<Instant>,
     /// Note link clicked in the editor (and is it a `[[wikilink]]`?), opened in a new tab after
@@ -113,7 +123,7 @@ pub(crate) struct Notefy {
     typing: bool,
     /// Editor cursor to keep restoring while a checkbox click is held (see `editor()`).
     check_hold: Option<egui::text_edit::TextEditState>,
-    /// `[[` suggestion popup in the editor.
+    /// `[[` and `{` suggestion popup in the editor.
     link: LinkPopup,
     /// "Add link" popup (`Some` = open).
     web_link: Option<web_link::WebLink>,
@@ -144,6 +154,9 @@ pub(crate) struct Notefy {
     pdf_at: usize,
     /// Shows the websites (`None` = not running).
     browser: Option<crate::browser::Browser>,
+    /// The user guide, covering the window (`None` = closed), and is it to be opened?
+    guide: Option<web_pane::WebPane>,
+    guide_due: bool,
     /// The last PDF, just closed: still seen while the pane slides shut.
     pdf_leaving: Option<pdf_pane::Pane>,
     /// The PDF pane is hidden, its tabs stay open.
@@ -164,10 +177,19 @@ pub(crate) struct Notefy {
     share: Option<share::ShareDialog>,
 }
 
+/// What a tab shows that is no note.
+#[derive(Clone, Copy, PartialEq)]
+enum View {
+    Graph,
+    Todo,
+}
+
 /// One editor tab: the note it shows (`None` = empty "New tab") and its own history.
 #[derive(Default)]
 struct Tab {
     path: Option<PathBuf>,
+    /// Shows this, and never a note.
+    view: Option<View>,
     back: Vec<PathBuf>,
     fwd: Vec<PathBuf>,
     /// Reading mode: the note can't be edited; a click on any link follows it.
@@ -188,12 +210,21 @@ enum SideView {
     Bookmarks,
 }
 
+/// Something to refer to in a note.
+#[derive(Clone, Debug, PartialEq)]
+enum Suggestion {
+    /// A note or PDF (`[[`).
+    File(PathBuf),
+    /// A task (`{`).
+    Task(crate::tasks::Task),
+}
+
 #[derive(Default)]
 struct LinkPopup {
     last_query: Option<String>,
-    results: Vec<PathBuf>,
+    results: Vec<Suggestion>,
     sel: usize,
-    /// Byte offset of the `[[` the user closed the popup for with Esc.
+    /// Byte offset of the `[[` or `{` the user closed the popup for with Esc.
     dismissed: Option<usize>,
 }
 
@@ -213,6 +244,7 @@ impl Notefy {
         app.index_at = Some(Instant::now() + INDEX_DELAY);
         app.start_cloud(&cc.egui_ctx);
         app.check_update(&cc.egui_ctx);
+        app.guide_due = !guide::seen();
         let ctx = cc.egui_ctx.clone();
         *app.watched.lock().unwrap_or_else(|e| e.into_inner()) = app.vault.clone();
         app.changes = Some(watch(app.watched.clone(), RESCAN, move || {
@@ -281,6 +313,10 @@ impl Notefy {
             formulas: Default::default(),
             index_at: None,
             graph: None,
+            tasks: Default::default(),
+            new_task: String::new(),
+            update_references: references::remembered(),
+            ref_updates: vec![],
             skip_delete_confirm: config_file("skip_delete_confirm").exists(),
             status: String::new(),
             status_at: Instant::now(),
@@ -294,6 +330,8 @@ impl Notefy {
             pdfs: vec![],
             pdf_at: 0,
             browser: None,
+            guide: None,
+            guide_due: false,
             pdf_leaving: None,
             pdf_hidden: false,
             pdf_focus: false,
@@ -304,6 +342,7 @@ impl Notefy {
             update: None,
             share: None,
         };
+        app.reload_tasks();
         app.refresh();
         if app.notes.is_empty() {
             let p = app.vault.join("Welcome.md");
@@ -324,6 +363,9 @@ impl Notefy {
         });
         notes.sort_by_key(|n| n.name.to_lowercase());
         self.notes = notes;
+        if self.view() == Some(View::Graph) {
+            self.build_graph();
+        }
     }
 
     /// Show `msg` in the status corner for a few seconds.
@@ -411,6 +453,8 @@ impl Notefy {
         self.pdf_leaving = None;
         self.buffer.clear();
         self.dirty = false;
+        self.graph = None;
+        self.reload_tasks();
         self.refresh();
         self.index_notes();
         if let Some(first) = self.notes.first().map(|n| n.path.clone()) {
@@ -438,7 +482,6 @@ impl Notefy {
     /// Show `path` (or an empty tab) in the active tab, saving the current note first.
     fn load(&mut self, path: Option<PathBuf>) {
         let before = self.current.clone();
-        self.graph = None;
         self.web_link = None;
         self.close_find();
         self.commit_title();
@@ -470,10 +513,20 @@ impl Notefy {
         self.current = path;
         self.title_edit = self.current_title();
         self.dirty = false;
+        match self.view() {
+            Some(View::Graph) => self.build_graph(),
+            Some(View::Todo) => self.reload_tasks(),
+            None => {}
+        }
     }
 
-    /// Navigate the active tab to `path`, recording it in the tab's history.
+    /// Navigate the active tab to `path`, recording it in the tab's history. The graph and the
+    /// TO-DO board keep their tab.
     pub(crate) fn open(&mut self, path: PathBuf) {
+        if self.view().is_some() {
+            self.open_new_tab(path);
+            return;
+        }
         if self.current.as_ref() == Some(&path) {
             return;
         }
@@ -510,10 +563,27 @@ impl Notefy {
         self.load(path);
     }
 
-    /// Open a tab right after the active one, showing `path` (or empty).
-    fn insert_tab(&mut self, path: Option<PathBuf>) {
+    /// What the active tab shows, if no note.
+    fn view(&self) -> Option<View> {
+        self.tabs[self.active].view
+    }
+
+    /// Open `view` in a tab of its own, or switch to it.
+    fn open_view(&mut self, view: View) {
+        match self.tabs.iter().position(|t| t.view == Some(view)) {
+            Some(i) => self.switch_tab(i),
+            None => self.insert_tab(Tab {
+                view: Some(view),
+                ..Default::default()
+            }),
+        }
+    }
+
+    /// Open `tab` right after the active one.
+    fn insert_tab(&mut self, tab: Tab) {
         let i = (self.active + 1).min(self.tabs.len());
-        self.tabs.insert(i, Tab::default());
+        let path = tab.path.clone();
+        self.tabs.insert(i, tab);
         self.active = i;
         self.load(path);
     }
@@ -530,7 +600,7 @@ impl Notefy {
     }
 
     pub(crate) fn new_tab(&mut self) {
-        self.insert_tab(None);
+        self.insert_tab(Tab::default());
     }
 
     /// Open `path` in a new tab, or switch to the tab already showing it.
@@ -541,7 +611,10 @@ impl Notefy {
             .position(|t| t.path.as_ref() == Some(&path))
         {
             Some(i) => self.switch_tab(i),
-            None => self.insert_tab(Some(path)),
+            None => self.insert_tab(Tab {
+                path: Some(path),
+                ..Default::default()
+            }),
         }
     }
 
@@ -650,11 +723,13 @@ impl Notefy {
                 self.flash(format!("\"{new_name}\" already exists"));
             } else if new != old {
                 self.save();
+                let refs = self.find_references();
                 match fs::rename(&old, &new) {
                     Ok(_) => {
                         self.remap_paths(|p| Some(rebase(p, &old, &new).unwrap_or(p.into())));
                         self.cloud_moved(&old, &new);
                         self.refresh();
+                        self.references_moved(refs, &old, &new);
                     }
                     Err(e) => self.flash(format!("Rename failed: {e}")),
                 }
@@ -766,6 +841,7 @@ impl Notefy {
             self.flash("Downloaded notes can't be moved out of their folder, nor others in");
             return;
         }
+        let refs = self.find_references();
         let dest = match move_path(src, dest_dir) {
             Ok(Some(d)) => d,
             Ok(None) => return, // dropped where it already is
@@ -787,6 +863,7 @@ impl Notefy {
         self.refresh();
         let name = dest.file_name().unwrap_or_default().to_string_lossy();
         self.flash(format!("Moved {name}"));
+        self.references_moved(refs, src, &dest);
     }
 
     /// Mirror a rename/move of a file or folder in the cloud: upload the new paths, delete the old.
@@ -993,7 +1070,9 @@ impl eframe::App for Notefy {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let p = self.pal();
-        self.shortcuts(&ctx);
+        if self.guide.is_none() {
+            self.shortcuts(&ctx);
+        }
         self.cloud_events(&ctx);
         self.picked(&ctx);
         self.files_changed();
@@ -1016,6 +1095,14 @@ impl eframe::App for Notefy {
             } else {
                 ctx.request_repaint_after(Duration::from_millis(250));
             }
+        }
+
+        if self.guide_due {
+            self.open_guide(&ctx);
+        }
+        if self.guide.is_some() {
+            self.guide_view(ui);
+            return;
         }
 
         // narrow window: give the note the room (the sidebar can still be opened by hand)
@@ -1062,8 +1149,10 @@ impl eframe::App for Notefy {
                             .inner_margin(Margin::symmetric(12, 0)),
                     )
                     .show(ui, |ui| self.nav_bar(ui));
-                if self.graph.is_some() {
+                if self.view() == Some(View::Graph) {
                     self.graph_view(ui);
+                } else if self.view() == Some(View::Todo) {
+                    self.todo_view(ui);
                 } else if self.current.is_some() {
                     if self.find_bar {
                         egui::Panel::top("find-bar")
@@ -1085,6 +1174,7 @@ impl eframe::App for Notefy {
         self.preview_popup(&ctx);
         self.web_link_popup(&ctx);
         self.delete_dialog(&ctx);
+        self.references_dialog(&ctx);
         self.new_folder_dialog(&ctx);
         self.search_popup(&ctx);
         self.source_dialog(&ctx);
@@ -1172,6 +1262,23 @@ mod tests {
         assert!(!c.exists());
         assert_eq!(app.tabs[0].path.as_ref(), Some(&renamed));
         assert_eq!(app.current, None); // the new tab is empty
+
+        // the board and the graph have a tab each, which notes don't replace
+        app.open_view(View::Todo);
+        app.open_view(View::Graph);
+        assert_eq!((app.tabs.len(), app.active), (4, 3));
+        assert!(app.current.is_none() && app.graph.is_some());
+        app.open(renamed.clone()); // open already
+        assert_eq!((app.tabs.len(), app.active), (4, 0));
+        app.open_view(View::Todo); // its tab again
+        assert_eq!((app.tabs.len(), app.active), (4, 2));
+        app.open(a.clone());
+        assert_eq!((app.tabs.len(), app.active), (5, 3));
+        assert_eq!(app.current.as_ref(), Some(&a));
+        for i in [3, 3, 2] {
+            app.close_tab(i);
+        }
+        assert!(app.tabs.len() == 2 && app.view().is_none());
 
         // deleting the open note empties its tab and forgets it in history
         app.switch_tab(0);
