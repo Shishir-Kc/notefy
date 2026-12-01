@@ -36,11 +36,7 @@ impl Notefy {
             self.search.results = search_notes(&self.notes, &self.search.query);
             let q = self.search.query.trim().to_lowercase();
             if !q.is_empty() {
-                // PDFs go after the notes with a matching name, before the text matches
-                let results = &mut self.search.results;
-                let at = results.iter().position(|r| !name_has(r, &q));
-                let at = at.unwrap_or(results.len());
-                results.splice(at..at, find_pdfs(&self.vault, &q));
+                add_pdfs(&mut self.search.results, &self.vault, &q);
             }
             self.search.snippets = self
                 .search

@@ -24,12 +24,12 @@ cargo clippy           # keep it warning-free (two old `manual_strip` ones in li
 | `src/app/editor.rs` | Inline title + live-preview editor: `[[` suggestion popup, link click (new tab, PDFs in the pane) / Ctrl+click (preview), insert at cursor, image insert, table grid lines, empty "New tab" page. |
 | `src/app/header.rs` | Tab strip (a note dropped on + opens in a new tab); nav bar (back/forward, breadcrumb, reading-mode and bookmark toggles, ⋯ menu with Insert image/table and Delete). |
 | `src/app/sidebar.rs` | View switcher (files/search/bookmarks), tree toolbar, file tree with drag-and-drop, bookmarks list, vault switcher with the version. |
-| `src/app/graph.rs` | Graph view of `[[links]]` (force layout, pan/zoom, click to open), drawn in place of the editor. |
+| `src/app/graph.rs` | Graph view of `[[links]]` and linked PDFs (force layout, pan/zoom, click to open), drawn in place of the editor. |
 | `src/app/share.rs` | Share dialog (note or whole vault, link or access code, read-only on the web; "Allow editing" = downloaders may send reviews, checked by the Worker) and applying cloud events, incl. edits (reviews, web edits from older versions; taken if our copy is unchanged, else saved as `<name> (web edit).md`). |
 | `src/app/downloads.rs` | Downloads dialog: copy a share link's notes to `<vault>/Downloads/`, send edits of them for review, accept/reject reviews of our notes (`take_edit` in `share.rs`). |
 | `src/app/source.rs` | Source popup: the vault's PDFs by name, adding one (copied to `<vault>/Source/`). PDFs are never in the file tree. |
 | `src/app/pdf_pane.rs` | PDF pane beside the note: tabs, scroll, zoom, right-drag, text selection; asks `pdf.rs` for one visible page at a time. |
-| `src/app/web_pane.rs` | Websites in the same pane (`Pane::Web`): draws the browser's pictures, forwards mouse and keys, keeps the tab on the linked page. |
+| `src/app/web_pane.rs` | Websites in the same pane (`Pane::Web`): draws the browser's pictures, forwards mouse and keys, keeps the tab on the linked page. YouTube videos open as the embedded player (`live::youtube_embed`). |
 | `src/app/invite.rs` | Invitation code dialog (turns the cloud on); its entry points show only while the cloud is off. |
 | `src/app/dialogs.rs` | Ctrl+Space search modal (notes, and PDFs by name), delete confirmation, "New folder" prompt. |
 | `src/app/web_link.rs` | "Add link" popup (Ctrl+K) at the cursor: text and URL, or only the URL for selected words. |

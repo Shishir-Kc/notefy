@@ -165,6 +165,11 @@ fn link_path(target: &str) -> &str {
 /// The PDF a link in a note in `dir` means: relative to the note, else to the vault, else by
 /// its bare name anywhere in the vault.
 pub(crate) fn find_pdf(vault: &Path, dir: &Path, target: &str) -> Option<PathBuf> {
+    pdf_among(&vault_files(vault), vault, dir, target)
+}
+
+/// `find_pdf`, knowing the vault's files.
+fn pdf_among(files: &[PathBuf], vault: &Path, dir: &Path, target: &str) -> Option<PathBuf> {
     let raw = link_path(target);
     let decoded = percent_decode(raw);
     for t in [raw, &decoded] {
@@ -177,9 +182,10 @@ pub(crate) fn find_pdf(vault: &Path, dir: &Path, target: &str) -> Option<PathBuf
     }
     let name = Path::new(&decoded).file_name()?;
     let bare = Path::new(&decoded).components().count() == 1;
-    vault_files(vault)
-        .into_iter()
+    files
+        .iter()
         .find(|f| bare && is_pdf(f) && f.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+        .cloned()
 }
 
 /// Does the file name contain `query`, whatever the case?
@@ -359,6 +365,19 @@ pub(crate) fn wikilink(notes: &[Note], path: &Path) -> String {
     }
 }
 
+/// Link text for a PDF in a note in `dir`: `[[file.pdf]]`, or `[[Folder/file.pdf|file.pdf]]` when
+/// that would open another one.
+pub(crate) fn pdf_wikilink(vault: &Path, dir: &Path, path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    match path.strip_prefix(vault) {
+        Ok(rel) if find_pdf(vault, dir, &name).as_deref() != Some(path) => {
+            let rel = rel.to_string_lossy();
+            format!("[[{}|{name}]]", rel.replace(std::path::MAIN_SEPARATOR, "/"))
+        }
+        _ => format!("[[{name}]]"),
+    }
+}
+
 /// Where `p` ends up after `src` was moved/renamed to `dest` (`None` if `p` is not under `src`).
 /// Avoids `dest.join("")`, which adds a trailing slash that makes writes fail.
 pub(crate) fn rebase(p: &Path, src: &Path, dest: &Path) -> Option<PathBuf> {
@@ -437,6 +456,13 @@ pub(crate) fn search_notes(notes: &[Note], query: &str) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Put the PDFs named like `query` after the notes with a matching name, before the text matches.
+pub(crate) fn add_pdfs(results: &mut Vec<PathBuf>, vault: &Path, query: &str) {
+    let at = results.iter().position(|r| !name_has(r, query));
+    let at = at.unwrap_or(results.len());
+    results.splice(at..at, find_pdfs(vault, query));
+}
+
 /// First case-insensitive match of `query` (trimmed) in `text`, as a byte range.
 pub(crate) fn find_text(text: &str, query: &str) -> Option<Range<usize>> {
     let q: Vec<char> = query.trim().chars().flat_map(char::to_lowercase).collect();
@@ -503,6 +529,27 @@ pub(crate) fn link_edges(notes: &[Note]) -> Vec<(usize, usize)> {
                 && j != i
             {
                 edges.insert((i.min(j), i.max(j)));
+            }
+        }
+    }
+    edges.into_iter().collect()
+}
+
+/// Notes and the PDFs they link to, each pair once. Missing PDFs are ignored.
+pub(crate) fn pdf_edges(vault: &Path, notes: &[Note]) -> Vec<(PathBuf, PathBuf)> {
+    use crate::live::LinkHit::{Url, Wiki};
+    let files = vault_files(vault);
+    let mut edges = std::collections::BTreeSet::new();
+    for n in notes {
+        let Ok(text) = fs::read_to_string(&n.path) else {
+            continue;
+        };
+        let dir = n.path.parent().unwrap_or(vault);
+        for Wiki(t) | Url(t) in crate::live::links(&text) {
+            if is_pdf_link(&t)
+                && let Some(pdf) = pdf_among(&files, vault, dir, &t)
+            {
+                edges.insert((n.path.clone(), pdf));
             }
         }
     }
@@ -785,6 +832,33 @@ mod tests {
             Ok(Some(v.join("b/a")))
         );
         assert!(v.join("b/a/sub").is_dir());
+        fs::remove_dir_all(&v).unwrap();
+    }
+
+    #[test]
+    fn pdf_graph_edges() {
+        let v = std::env::temp_dir().join(format!("notefy-pdflinks-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&v);
+        fs::create_dir_all(v.join("Source")).unwrap();
+        fs::create_dir_all(v.join("sub")).unwrap();
+        for f in ["P q.pdf", "C# [1].pdf", "unlinked.pdf"] {
+            fs::write(v.join("Source").join(f), "").unwrap();
+        }
+        let a = "é [[b]][p](Source/P%20q.pdf)[[p q.PDF#page=2|again]] [[C# [1].pdf]] [[gone.pdf]]\n\
+                 [web](https://x.y/P%20q.pdf) [[open";
+        fs::write(v.join("a.md"), a).unwrap();
+        fs::write(v.join("sub/b.md"), "[x](<../Source/P q.pdf>)").unwrap();
+        let mut notes = vec![];
+        scan_dir(&v, &v, &mut notes);
+        let (p, c) = (v.join("Source/P q.pdf"), v.join("Source/C# [1].pdf"));
+        assert_eq!(
+            pdf_edges(&v, &notes),
+            [
+                (v.join("a.md"), c),
+                (v.join("a.md"), p.clone()),
+                (v.join("sub/b.md"), p)
+            ]
+        );
         fs::remove_dir_all(&v).unwrap();
     }
 

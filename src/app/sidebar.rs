@@ -148,7 +148,7 @@ impl Notefy {
                     self.graph = if on {
                         None
                     } else {
-                        Some(Graph::new(&self.notes))
+                        Some(Graph::new(&self.vault, &self.notes))
                     };
                 }
                 let any_open = !self.expanded.is_empty();

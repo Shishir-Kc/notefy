@@ -243,8 +243,14 @@ impl WebPane {
         (self.title, self.url) = (title, url);
     }
 
+    /// Load `url`; of a YouTube video only the player.
     fn go(&self, url: &str) {
-        self.tell("Page.navigate", json!({ "url": url }));
+        let to = match live::youtube_embed(url) {
+            // the player refuses to play (error 153) for a page without a referrer
+            Some(player) => json!({ "url": player, "referrer": "https://github.com/" }),
+            None => json!({ "url": url }),
+        };
+        self.tell("Page.navigate", to);
     }
 
     fn stays(&self, url: &str) -> bool {
