@@ -386,7 +386,11 @@ impl Notefy {
                         .hint_text("Folder name")
                         .desired_width(f32::INFINITY),
                 );
-                r.request_focus();
+                // only when nothing has it: every request resets the input method (IME), and doing
+                // that each frame loses key releases on Wayland, so a held key repeats forever
+                if ctx.memory(|m| m.focused().is_none()) {
+                    r.request_focus();
+                }
                 if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                     choice = Some(true);
                 }
@@ -411,5 +415,42 @@ impl Notefy {
             Some(false) => self.new_folder = None,
             None => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_name_box_leaves_the_input_method_alone() {
+        let root = std::env::temp_dir().join(format!("notefy-folder-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let mut app = Notefy::with_vault(root.clone());
+        app.new_folder = Some(String::new());
+        let ctx = egui::Context::default();
+        for i in 0..6 {
+            let events = if i == 3 {
+                vec![egui::Event::Text("c".into())]
+            } else {
+                vec![]
+            };
+            let size = egui::vec2(900.0, 600.0);
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                events,
+                time: Some(i as f64),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| app.new_folder_dialog(ui.ctx()));
+            out.textures_delta.clear();
+            // focused once; after that the IME is never interrupted (it was, every frame)
+            if let Some(ime) = out.platform_output.ime.filter(|_| i > 1) {
+                assert!(!ime.should_interrupt_composition, "frame {i}");
+            }
+        }
+        assert_eq!(app.new_folder.as_deref(), Some("c"));
+        fs::remove_dir_all(&root).unwrap();
     }
 }
