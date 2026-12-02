@@ -25,6 +25,7 @@ cargo clippy           # keep it warning-free (two old `manual_strip` ones in li
 | `src/app/header.rs` | Tab strip (a note dropped on + opens in a new tab); nav bar (back/forward, breadcrumb, reading-mode and bookmark toggles, ⋯ menu with Insert image/table and Delete). |
 | `src/app/sidebar.rs` | View switcher (files/search/bookmarks), tree toolbar, file tree with drag-and-drop, bookmarks list, vault switcher with the version. |
 | `src/app/graph.rs` | Graph view of `[[links]]` and linked PDFs (force layout, pan/zoom, click to open), in a tab of its own. |
+| `src/app/canvas.rs` | Canvas tab: a `.canvas` file (JSON) of pen strokes, lines, arrows, boxes, ellipses, text; select/move, Delete, Ctrl+Z, pan/zoom. Saved on every change. Never in the file tree: listed and made (in `<vault>/Canvas/`) by the sidebar's Canvas section (`SideView::Canvas`), opened by `[[Name.canvas]]` (`vault::find_canvas`) in a tab of its own (`View::Canvas`, path = the file). |
 | `src/app/todo.rs` | TO-DO board (three columns, Ctrl+V adds, drag moves), in a tab of its own. |
 | `src/app/references.rs` | "Update references?" popup after a rename or move (the answer can be remembered: `update_references`). |
 | `src/app/share.rs` | Share dialog (note or whole vault, link or access code, read-only on the web; "Allow editing" = downloaders may send reviews, checked by the Worker) and applying cloud events, incl. edits (reviews, web edits from older versions; taken if our copy is unchanged, else saved as `<name> (web edit).md`). |
