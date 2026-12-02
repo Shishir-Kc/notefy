@@ -39,6 +39,10 @@ impl Notefy {
                 if icon_button(ui, icon::BOOKMARK, "Bookmarks", on).clicked() {
                     self.side_view = SideView::Bookmarks;
                 }
+                let on = self.side_view == SideView::Canvas;
+                if icon_button(ui, icon::CANVAS, "Canvas: your drawings", on).clicked() {
+                    self.side_view = SideView::Canvas;
+                }
                 let on = self.source.is_some();
                 if icon_button(ui, icon::PDF, "Source: your PDFs", on).clicked() {
                     self.open_source();
@@ -81,6 +85,7 @@ impl Notefy {
         match self.side_view {
             SideView::Files => self.files_view(ui),
             SideView::Bookmarks => self.bookmarks_view(ui),
+            SideView::Canvas => self.canvas_list(ui),
         }
     }
 
@@ -124,7 +129,7 @@ impl Notefy {
             egui::vec2(w, 40.0),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
-                let icons = 6.0;
+                let icons = 7.0;
                 ui.add_space(((w - icons * ICON_BTN - (icons - 1.0) * 4.0) / 2.0).max(0.0));
                 if icon_button(ui, icon::NEW_NOTE, "New note (Ctrl+N)", false).clicked() {
                     self.new_note();
@@ -143,6 +148,9 @@ impl Notefy {
                 let graph = self.view() == Some(View::Graph);
                 if icon_button(ui, icon::GRAPH, "Graph view: linked notes", graph).clicked() {
                     self.open_view(View::Graph);
+                }
+                if icon_button(ui, icon::CANVAS, "Canvas: your drawings", false).clicked() {
+                    self.side_view = SideView::Canvas;
                 }
                 let todo = self.view() == Some(View::Todo);
                 if icon_button(ui, icon::TODO, "TO-DO: your tasks", todo).clicked() {
@@ -225,7 +233,6 @@ impl Notefy {
     }
 
     fn bookmarks_view(&mut self, ui: &mut egui::Ui) {
-        let p = self.pal();
         ui.add_space(8.0);
         let marks: Vec<PathBuf> = self
             .bookmarks
@@ -233,17 +240,56 @@ impl Notefy {
             .filter(|b| b.exists())
             .cloned()
             .collect();
-        if marks.is_empty() {
+        let empty = "No bookmarks yet. Use the bookmark icon above a note.";
+        let remove = Some((icon::CLOSE, "Remove bookmark"));
+        match self.path_list(ui, &marks, icon::BOOKMARK, empty, remove) {
+            Some((path, true)) => {
+                self.bookmarks.retain(|b| b != &path);
+                save_paths("bookmarks", &self.bookmarks);
+            }
+            Some((path, false)) => self.open(path),
+            None => {}
+        }
+    }
+
+    /// The canvases, each opening in a tab of its own, and a button for a new one.
+    fn canvas_list(&mut self, ui: &mut egui::Ui) {
+        let w = ui.available_width();
+        ui.allocate_ui_with_layout(
+            egui::vec2(w, 40.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.add_space(((w - ICON_BTN) / 2.0).max(0.0));
+                if icon_button(ui, icon::ADD, "New canvas", false).clicked() {
+                    self.new_canvas();
+                }
+            },
+        );
+        let canvases = self.canvases.clone();
+        let empty = "No canvases yet. Make one with +, link it in a note with [[Name.canvas]].";
+        if let Some((path, _)) = self.path_list(ui, &canvases, icon::CANVAS, empty, None) {
+            self.open(path);
+        }
+    }
+
+    /// Rows of files with an icon (`empty` when there are none). Returns the clicked one, and
+    /// whether its `remove` button (icon, tip) was what was clicked.
+    fn path_list(
+        &self,
+        ui: &mut egui::Ui,
+        paths: &[PathBuf],
+        ic: &str,
+        empty: &str,
+        remove_button: Option<(&str, &str)>,
+    ) -> Option<(PathBuf, bool)> {
+        let p = self.pal();
+        if paths.is_empty() {
             egui::Frame::new()
                 .inner_margin(Margin::symmetric(16, 8))
                 .show(ui, |ui| {
-                    ui.label(
-                        RichText::new("No bookmarks yet. Use the bookmark icon above a note.")
-                            .size(13.0)
-                            .color(p.muted),
-                    );
+                    ui.label(RichText::new(empty).size(13.0).color(p.muted));
                 });
-            return;
+            return None;
         }
         let (mut to_open, mut remove) = (None, None);
         egui::ScrollArea::vertical()
@@ -252,7 +298,7 @@ impl Notefy {
                 egui::Frame::new()
                     .inner_margin(Margin::symmetric(8, 2))
                     .show(ui, |ui| {
-                        for path in &marks {
+                        for path in paths {
                             let (rect, resp) = ui.allocate_exact_size(
                                 egui::vec2(ui.available_width(), ROW_H),
                                 egui::Sense::click(),
@@ -269,7 +315,7 @@ impl Notefy {
                             ui.painter().text(
                                 egui::pos2(rect.left() + CHEVRON_X, cy),
                                 egui::Align2::CENTER_CENTER,
-                                icon::BOOKMARK,
+                                ic,
                                 FontId::proportional(13.0),
                                 p.muted,
                             );
@@ -282,13 +328,8 @@ impl Notefy {
                                 p.text,
                             );
                             if resp.contains_pointer()
-                                && row_button(
-                                    ui,
-                                    rect,
-                                    icon::CLOSE,
-                                    "Remove bookmark",
-                                    ("unmark", path),
-                                )
+                                && let Some((ic, tip)) = remove_button
+                                && row_button(ui, rect, ic, tip, ("remove", path))
                             {
                                 remove = Some(path.clone());
                             } else if resp.clicked() {
@@ -297,12 +338,7 @@ impl Notefy {
                         }
                     });
             });
-        if let Some(path) = remove {
-            self.bookmarks.retain(|b| b != &path);
-            save_paths("bookmarks", &self.bookmarks);
-        } else if let Some(path) = to_open {
-            self.open(path);
-        }
+        remove.map(|p| (p, true)).or(to_open.map(|p| (p, false)))
     }
 }
 

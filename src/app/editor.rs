@@ -176,6 +176,7 @@ impl Notefy {
         };
         let mut preview = None;
         let mut pdf_link = None;
+        let mut canvas_link = None;
         let mut web = None;
         // the cursor beside a link (just typed) isn't in it
         let in_link = |span: &std::ops::Range<usize>| {
@@ -376,6 +377,11 @@ impl Notefy {
                             live::LinkHit::Wiki(t) | live::LinkHit::Url(t) if is_pdf_link(&t) => {
                                 pdf_link = Some(t);
                             }
+                            live::LinkHit::Wiki(t) | live::LinkHit::Url(t)
+                                if is_canvas_link(&t) =>
+                            {
+                                canvas_link = Some(t);
+                            }
                             live::LinkHit::Wiki(t) if ctrl => preview = Some(t),
                             live::LinkHit::Wiki(t) => self.pending_link = Some((t, true)),
                             live::LinkHit::Url(t) if is_note_link(&t) => {
@@ -431,7 +437,8 @@ impl Notefy {
                                                 {
                                                     let (name, hint, ic, task) = match item {
                                                         Suggestion::File(path) => {
-                                                            let pdf = is_pdf(path);
+                                                            let pdf =
+                                                                is_pdf(path) || is_canvas(path);
                                                             let name = if pdf {
                                                                 path.file_name()
                                                             } else {
@@ -446,7 +453,9 @@ impl Notefy {
                                                                 })
                                                                 .map(|d| d.to_string_lossy())
                                                                 .unwrap_or_default();
-                                                            let ic = if pdf {
+                                                            let ic = if is_canvas(path) {
+                                                                icon::CANVAS
+                                                            } else if pdf {
                                                                 icon::PDF
                                                             } else {
                                                                 icon::FILE
@@ -525,6 +534,9 @@ impl Notefy {
         if let Some(t) = pdf_link {
             self.open_pdf_link(&ctx, &t);
         }
+        if let Some(t) = canvas_link {
+            self.open_canvas_link(&t);
+        }
         if let Some(u) = web {
             self.open_web(&ctx, &u);
         }
@@ -573,7 +585,7 @@ impl Notefy {
         item: &Suggestion,
     ) {
         let (link, close) = match item {
-            Suggestion::File(f) if is_pdf(f) => {
+            Suggestion::File(f) if is_pdf(f) || is_canvas(f) => {
                 (pdf_wikilink(&self.vault, &self.base_dir(), f), "]]")
             }
             Suggestion::File(f) => (wikilink(&self.notes, f), "]]"),

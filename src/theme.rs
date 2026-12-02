@@ -123,6 +123,7 @@ pub(crate) mod icon {
     pub const DOWNLOAD: &str = "\u{eac2}";
     pub const PDF: &str = "\u{eaeb}";
     pub const TODO: &str = "\u{eab3}";
+    pub const CANVAS: &str = "\u{eb2a}";
     pub const TABLE: &str = "\u{ebb7}";
     pub const SHARE: &str = "\u{eb18}";
     pub const LINK: &str = "\u{eb15}";

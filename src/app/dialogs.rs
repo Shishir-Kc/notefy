@@ -42,7 +42,7 @@ impl Notefy {
                 .search
                 .results
                 .iter()
-                .filter(|p| !is_pdf(p))
+                .filter(|p| !is_pdf(p) && !is_canvas(p))
                 .filter(|p| {
                     let name = p.file_stem().unwrap_or_default().to_string_lossy();
                     !name.to_lowercase().contains(&q)
