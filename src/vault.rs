@@ -30,6 +30,8 @@ pub(crate) struct Dir {
 
 /// Vault folder added PDFs are copied to.
 pub(crate) const SOURCE_DIR: &str = "Source";
+/// Vault folder new canvases go to.
+pub(crate) const CANVAS_DIR: &str = "Canvas";
 
 pub(crate) const SKIP_DIRS: &[&str] = &["node_modules", "target"];
 
@@ -56,9 +58,9 @@ pub(crate) fn scan_dir(root: &Path, dir: &Path, notes: &mut Vec<Note>) -> Option
                 continue;
             }
             if let Some(child) = scan_dir(root, &path, notes) {
-                // only PDFs in it: the Source popup shows those
+                // only PDFs or canvases in it: the Source and Canvas popups show those
                 let empty = child.dirs.is_empty() && child.files.is_empty();
-                if empty && dir == root && fname == SOURCE_DIR {
+                if empty && dir == root && (fname == SOURCE_DIR || fname == CANVAS_DIR) {
                     continue;
                 }
                 node.dirs.push(child);
@@ -91,6 +93,16 @@ pub(crate) fn is_pdf(path: &Path) -> bool {
 /// Does a link point to a PDF file (not one on the web)?
 pub(crate) fn is_pdf_link(target: &str) -> bool {
     !target.contains("://") && is_pdf(Path::new(link_path(target)))
+}
+
+pub(crate) fn is_canvas(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("canvas"))
+}
+
+/// Does a link point to a canvas file?
+pub(crate) fn is_canvas_link(target: &str) -> bool {
+    !target.contains("://") && is_canvas(Path::new(link_path(target)))
 }
 
 fn is_md(path: &Path) -> bool {
@@ -175,12 +187,28 @@ pub(crate) fn pdf_among(
     dir: &Path,
     target: &str,
 ) -> Option<PathBuf> {
+    file_among(files, vault, dir, target, is_pdf)
+}
+
+/// The canvas a link in a note in `dir` means, found like `find_pdf`.
+pub(crate) fn find_canvas(vault: &Path, dir: &Path, target: &str) -> Option<PathBuf> {
+    file_among(&vault_files(vault), vault, dir, target, is_canvas)
+}
+
+/// The file of the kind `is` that a link means (see `find_pdf`).
+fn file_among(
+    files: &[PathBuf],
+    vault: &Path,
+    dir: &Path,
+    target: &str,
+    is: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
     let raw = link_path(target);
     let decoded = percent_decode(raw);
     for t in [raw, &decoded] {
         for base in [dir, vault] {
             let p = tidy(&base.join(t));
-            if is_pdf(&p) && p.is_file() {
+            if is(&p) && p.is_file() {
                 return Some(p);
             }
         }
@@ -189,7 +217,7 @@ pub(crate) fn pdf_among(
     let bare = Path::new(&decoded).components().count() == 1;
     files
         .iter()
-        .find(|f| bare && is_pdf(f) && f.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+        .find(|f| bare && is(f) && f.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name)))
         .cloned()
 }
 
@@ -201,8 +229,17 @@ pub(crate) fn name_has(path: &Path, query: &str) -> bool {
 
 /// The vault's PDFs whose name contains `query`, by name.
 pub(crate) fn find_pdfs(vault: &Path, query: &str) -> Vec<PathBuf> {
+    find_kind(vault, query, is_pdf)
+}
+
+/// The vault's canvases whose name contains `query`, by name.
+pub(crate) fn find_canvases(vault: &Path, query: &str) -> Vec<PathBuf> {
+    find_kind(vault, query, is_canvas)
+}
+
+fn find_kind(vault: &Path, query: &str, is: fn(&Path) -> bool) -> Vec<PathBuf> {
     let mut out = vault_files(vault);
-    out.retain(|f| is_pdf(f) && name_has(f, query));
+    out.retain(|f| is(f) && name_has(f, query));
     out.sort_by_key(|f| f.file_name().map(|n| n.to_string_lossy().to_lowercase()));
     out
 }
@@ -282,6 +319,7 @@ fn listing(dir: &Path) -> Vec<PathBuf> {
             out.extend(listing(&path));
             out.push(path);
         } else if is_pdf(&path)
+            || is_canvas(&path)
             || path
                 .extension()
                 .is_some_and(|x| x.eq_ignore_ascii_case("md"))
@@ -370,12 +408,18 @@ pub(crate) fn wikilink(notes: &[Note], path: &Path) -> String {
     }
 }
 
-/// Link text for a PDF in a note in `dir`: `[[file.pdf]]`, or `[[Folder/file.pdf|file.pdf]]` when
+/// Link text for a PDF or canvas in a note in `dir`: `[[file.pdf]]`, or `[[Folder/file.pdf|file.pdf]]` when
 /// that would open another one.
 pub(crate) fn pdf_wikilink(vault: &Path, dir: &Path, path: &Path) -> String {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     match path.strip_prefix(vault) {
-        Ok(rel) if find_pdf(vault, dir, &name).as_deref() != Some(path) => {
+        Ok(rel)
+            if file_among(&vault_files(vault), vault, dir, &name, |p| {
+                p.extension() == path.extension()
+            })
+            .as_deref()
+                != Some(path) =>
+        {
             let rel = rel.to_string_lossy();
             format!("[[{}|{name}]]", rel.replace(std::path::MAIN_SEPARATOR, "/"))
         }
@@ -461,11 +505,12 @@ pub(crate) fn search_notes(notes: &[Note], query: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Put the PDFs named like `query` after the notes with a matching name, before the text matches.
+/// Put the PDFs and canvases named like `query` after the notes with a matching name, before the text matches.
 pub(crate) fn add_pdfs(results: &mut Vec<PathBuf>, vault: &Path, query: &str) {
     let at = results.iter().position(|r| !name_has(r, query));
     let at = at.unwrap_or(results.len());
-    results.splice(at..at, find_pdfs(vault, query));
+    let found = find_pdfs(vault, query).into_iter();
+    results.splice(at..at, found.chain(find_canvases(vault, query)));
 }
 
 /// First case-insensitive match of `query` (trimmed) in `text`, as a byte range.

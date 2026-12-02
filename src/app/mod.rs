@@ -1,6 +1,7 @@
 //! The `Notefy` app: state, note/tab/history management and the per-frame `ui` loop.
 //! UI pieces live in submodules, each adding methods to `Notefy`.
 
+mod canvas;
 mod dialogs;
 mod downloads;
 mod editor;
@@ -54,6 +55,8 @@ const INDEX_DELAY: Duration = Duration::from_secs(2);
 pub(crate) struct Notefy {
     vault: PathBuf,
     notes: Vec<Note>,
+    /// The vault's canvases (never in `tree`), by name.
+    canvases: Vec<PathBuf>,
     tree: Dir,
     expanded: HashSet<PathBuf>,
     /// Note shown in the active tab. Mirrors `tabs[active].path`; only `load` sets them.
@@ -104,6 +107,8 @@ pub(crate) struct Notefy {
     formulas: crate::math::Cache,
     /// Link graph, as last shown in its tab.
     graph: Option<Graph>,
+    /// The canvas in the active tab (when it shows one).
+    canvas: canvas::Board,
     /// The vault's tasks, and the one being typed on the board.
     tasks: std::rc::Rc<[crate::tasks::Task]>,
     new_task: String,
@@ -178,10 +183,12 @@ pub(crate) struct Notefy {
 }
 
 /// What a tab shows that is no note.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum View {
     Graph,
     Todo,
+    /// The `.canvas` file in the tab's `path`.
+    Canvas,
 }
 
 /// One editor tab: the note it shows (`None` = empty "New tab") and its own history.
@@ -208,6 +215,7 @@ enum Pick {
 enum SideView {
     Files,
     Bookmarks,
+    Canvas,
 }
 
 /// Something to refer to in a note.
@@ -272,6 +280,7 @@ impl Notefy {
         let mut app = Self {
             vault,
             notes: vec![],
+            canvases: vec![],
             tree: Dir::default(),
             expanded: HashSet::new(),
             current: None,
@@ -341,6 +350,7 @@ impl Notefy {
             page: egui::Rect::NOTHING,
             update: None,
             share: None,
+            canvas: canvas::Board::open(""),
         };
         app.reload_tasks();
         app.refresh();
@@ -363,6 +373,7 @@ impl Notefy {
         });
         notes.sort_by_key(|n| n.name.to_lowercase());
         self.notes = notes;
+        self.canvases = find_canvases(&self.vault, "");
         if self.view() == Some(View::Graph) {
             self.build_graph();
         }
@@ -464,7 +475,10 @@ impl Notefy {
     }
 
     pub(crate) fn save(&mut self) {
-        if let (Some(p), true) = (&self.current, self.dirty) {
+        // a canvas saves itself; `buffer` only holds its file as last read
+        if let (Some(p), true) = (&self.current, self.dirty)
+            && !is_canvas(p)
+        {
             match fs::write(p, &self.buffer) {
                 Ok(_) => {
                     self.dirty = false;
@@ -501,7 +515,7 @@ impl Notefy {
             }
             None => String::new(),
         };
-        if let Some(p) = &path {
+        if let Some(p) = path.as_ref().filter(|p| !is_canvas(p)) {
             self.expand_to(p);
             // pick up edits made on the web by way of an older version
             self.cloud(Job::Pull {
@@ -516,14 +530,15 @@ impl Notefy {
         match self.view() {
             Some(View::Graph) => self.build_graph(),
             Some(View::Todo) => self.reload_tasks(),
+            Some(View::Canvas) => self.canvas = canvas::Board::open(&self.buffer),
             None => {}
         }
     }
 
     /// Navigate the active tab to `path`, recording it in the tab's history. The graph and the
-    /// TO-DO board keep their tab.
+    /// TO-DO board keep their tab, a canvas gets one of its own.
     pub(crate) fn open(&mut self, path: PathBuf) {
-        if self.view().is_some() {
+        if self.view().is_some() || is_canvas(&path) {
             self.open_new_tab(path);
             return;
         }
@@ -612,6 +627,7 @@ impl Notefy {
         {
             Some(i) => self.switch_tab(i),
             None => self.insert_tab(Tab {
+                view: is_canvas(&path).then_some(View::Canvas),
                 path: Some(path),
                 ..Default::default()
             }),
@@ -714,9 +730,11 @@ impl Notefy {
     }
 
     pub(crate) fn rename_current(&mut self, new_name: &str) {
-        let new_name = new_name.trim().trim_end_matches(".md");
         if let Some(old) = self.current.clone() {
-            let new = old.with_file_name(format!("{new_name}.md"));
+            // notes stay `.md`, canvases `.canvas`
+            let ext = old.extension().map_or("md".into(), |x| x.to_string_lossy());
+            let new_name = new_name.trim().trim_end_matches(&format!(".{ext}"));
+            let new = old.with_file_name(format!("{new_name}.{ext}"));
             if new_name.is_empty() || new_name.contains(['/', '\\']) {
                 self.flash("Invalid note name");
             } else if new != old && new.exists() {
@@ -1153,6 +1171,8 @@ impl eframe::App for Notefy {
                     self.graph_view(ui);
                 } else if self.view() == Some(View::Todo) {
                     self.todo_view(ui);
+                } else if self.view() == Some(View::Canvas) {
+                    self.canvas_view(ui);
                 } else if self.current.is_some() {
                     if self.find_bar {
                         egui::Panel::top("find-bar")
@@ -1292,6 +1312,49 @@ mod tests {
         app.close_tab(1);
         app.close_tab(0);
         assert_eq!((app.tabs.len(), app.current.as_ref()), (1, None));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn canvas_tabs_links_rename() {
+        let root = std::env::temp_dir().join(format!("notefy-canvas-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let v = root.join("vault");
+        fs::create_dir_all(v.join("sub")).unwrap();
+        fs::write(v.join("a.md"), "[[Plan.canvas]]").unwrap();
+        let mut app = Notefy::with_vault(v.clone());
+
+        // made from the Canvas popup: in `Canvas/`, its own tab, not in the tree, found by links
+        app.new_canvas();
+        let c = v.join("Canvas/Untitled.canvas");
+        assert_eq!((app.tabs.len(), app.view()), (2, Some(View::Canvas)));
+        assert!(app.tree.dirs.iter().all(|d| d.name != "Canvas"));
+        assert_eq!(app.canvases, [c.clone()]); // what the Canvas section lists
+        assert_eq!(
+            find_canvas(&v, &v.join("sub"), "Untitled.canvas"),
+            Some(c.clone())
+        );
+        assert!(is_canvas_link("Plan.canvas") && !is_canvas_link("Plan.md"));
+
+        // renaming keeps `.canvas`; the buffer (its file as read) is never saved over it
+        fs::write(&c, r#"{"items":[]}"#).unwrap();
+        app.title_edit = "Plan".into();
+        app.dirty = true;
+        app.commit_title();
+        let plan = v.join("Canvas/Plan.canvas");
+        assert_eq!(app.current.as_ref(), Some(&plan));
+        app.switch_tab(0);
+        assert_eq!(fs::read_to_string(&plan).unwrap(), r#"{"items":[]}"#);
+
+        // a link opens its tab again instead of a second one
+        app.open_canvas_link("Plan.canvas");
+        assert_eq!(
+            (app.tabs.len(), app.active, app.view()),
+            (2, 1, Some(View::Canvas))
+        );
+        // a note opened from a canvas gets another tab
+        app.open(v.join("a.md"));
+        assert_eq!((app.tabs.len(), app.active), (2, 0));
         fs::remove_dir_all(&root).unwrap();
     }
 }
