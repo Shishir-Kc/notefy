@@ -128,6 +128,10 @@ pub(crate) struct Notefy {
     typing: bool,
     /// Editor cursor to keep restoring while a checkbox click is held (see `editor()`).
     check_hold: Option<egui::text_edit::TextEditState>,
+    /// Selection kept while right-clicking before the context menu opens.
+    sel_hold: Option<egui::text::CCursorRange>,
+    /// Right-click menu for the selected text (`Some` = open).
+    sel_menu: Option<editor::SelectionMenu>,
     /// `[[` and `{` suggestion popup in the editor.
     link: LinkPopup,
     /// "Add link" popup (`Some` = open).
@@ -306,6 +310,8 @@ impl Notefy {
             cursor_note: None,
             typing: false,
             check_hold: None,
+            sel_hold: None,
+            sel_menu: None,
             link: LinkPopup::default(),
             web_link: None,
             caret: egui::Pos2::ZERO,
@@ -457,6 +463,8 @@ impl Notefy {
         self.active = 0;
         self.current = None;
         self.web_link = None;
+        self.sel_hold = None;
+        self.sel_menu = None;
         self.downloads = None;
         self.reviews.clear();
         self.list_reviews();
@@ -497,6 +505,8 @@ impl Notefy {
     fn load(&mut self, path: Option<PathBuf>) {
         let before = self.current.clone();
         self.web_link = None;
+        self.sel_hold = None;
+        self.sel_menu = None;
         self.close_find();
         self.commit_title();
         self.save();
@@ -992,6 +1002,13 @@ impl Notefy {
             && ctx.input_mut(|i| i.consume_key(M::COMMAND, Key::K))
         {
             self.open_web_link(ctx);
+        }
+        // same focus rule as Ctrl+K: the expression is inserted at the cursor
+        if ctx.memory(|m| m.has_focus(editor::editor_id()))
+            && !self.reading()
+            && ctx.input_mut(|i| i.consume_key(M::COMMAND, Key::M))
+        {
+            self.math_picker = Some(Default::default());
         }
         if open_folder {
             self.pick_vault(ctx);

@@ -720,8 +720,10 @@ impl Notefy {
             let it = &mut b.items[i];
             let font = FontId::proportional(TEXT_SIZE * zoom);
             let at = screen(it.points[0]);
-            let w = (shown[i].1.width() + 40.0 * zoom).max(120.0);
-            let h = shown[i].1.height().max(TEXT_SIZE * zoom) + TEXT_SIZE * zoom;
+            // a text just created this frame isn't in `shown` yet
+            let size = shown.get(i).map_or(egui::Vec2::ZERO, |s| s.1.size());
+            let w = (size.x + 40.0 * zoom).max(120.0);
+            let h = size.y.max(TEXT_SIZE * zoom) + TEXT_SIZE * zoom;
             let area = Rect::from_min_size(at, egui::vec2(w, h));
             let r = ui.put(
                 area,
@@ -878,6 +880,56 @@ mod tests {
         };
         run(&mut app, vec![ctrl_z]);
         assert_eq!(app.canvas.items[0].points[0], pos2(100.0, 100.0));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn text_tool_types_without_crashing() {
+        use egui::{Event as E, Modifiers, vec2};
+        let root = std::env::temp_dir().join(format!("notefy-canvas-text-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("a.canvas");
+        fs::write(&path, to_json(&[])).unwrap();
+        let mut app = Notefy::with_vault(root.clone());
+        app.open(path.clone());
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let run = |app: &mut Notefy, events: Vec<E>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| app.canvas_view(ui));
+            out.textures_delta.clear();
+        };
+        let key = |key| E::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let button = |pos, pressed| E::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        run(&mut app, vec![]);
+        run(&mut app, vec![key(Key::T)]);
+        assert_eq!(app.canvas.tool, Tool::Text);
+        let at = pos2(300.0, 300.0);
+        run(&mut app, vec![E::PointerMoved(at)]);
+        run(&mut app, vec![button(at, true)]);
+        run(&mut app, vec![button(at, false)]);
+        for _ in 0..3 {
+            run(&mut app, vec![]);
+        }
+        run(&mut app, vec![E::Text("hi".into())]);
+        run(&mut app, vec![]);
+        assert_eq!(app.canvas.items[0].text, "hi");
         fs::remove_dir_all(&root).unwrap();
     }
 

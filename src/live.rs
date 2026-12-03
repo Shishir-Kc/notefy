@@ -976,6 +976,89 @@ pub fn web_url(input: &str) -> Option<String> {
     Some(format!("{scheme}{url}"))
 }
 
+/// Web search address for `query` (`None` = nothing to search).
+pub fn search_url(query: &str) -> Option<String> {
+    let mut out = String::new();
+    for word in query.split_whitespace() {
+        if !out.is_empty() {
+            out.push('+');
+        }
+        for b in word.bytes() {
+            match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                    out.push(b as char);
+                }
+                _ => out.push_str(&format!("%{b:02X}")),
+            }
+        }
+    }
+    (!out.is_empty()).then(|| format!("https://duckduckgo.com/?q={out}"))
+}
+
+fn bold_inner(s: &str) -> Option<&str> {
+    s.strip_prefix("**")
+        .and_then(|s| s.strip_suffix("**"))
+        .filter(|inner| !inner.is_empty() && !inner.contains("**"))
+}
+
+/// Toggle `**bold**` on `src[from..to]`, returning the byte range to replace and its new text.
+pub fn toggle_bold(src: &str, from: usize, to: usize) -> Option<(Range<usize>, String)> {
+    let sel = src.get(from..to)?;
+    if sel.trim().is_empty() {
+        return None;
+    }
+    if !sel.contains('\n') {
+        let lead = sel.len() - sel.trim_start().len();
+        let trail = sel.len() - sel.trim_end().len();
+        let (a, b) = (from + lead, to - trail);
+        let words = &src[a..b];
+        if let Some(inner) = bold_inner(words) {
+            return Some((a..b, inner.to_string()));
+        }
+        if src[..a].ends_with("**") && src[b..].starts_with("**") {
+            return Some((a - 2..b + 2, words.to_string()));
+        }
+        return Some((a..b, format!("**{words}**")));
+    }
+    fn split(raw: &str) -> (&str, &str, &str) {
+        let nl = if raw.ends_with("\r\n") {
+            "\r\n"
+        } else if raw.ends_with('\n') {
+            "\n"
+        } else {
+            ""
+        };
+        let line = &raw[..raw.len() - nl.len()];
+        let lead = line.len() - line.trim_start().len();
+        let trail = line.len() - line.trim_end().len();
+        let body = &line[lead..line.len().saturating_sub(trail)];
+        (&raw[..lead], body, &raw[raw.len() - trail - nl.len()..])
+    }
+    let all_bold = sel
+        .split_inclusive('\n')
+        .map(split)
+        .filter(|(_, body, _)| !body.is_empty())
+        .all(|(_, body, _)| bold_inner(body).is_some());
+    let mut out = String::with_capacity(sel.len() + 8);
+    for raw in sel.split_inclusive('\n') {
+        let (pre, body, post) = split(raw);
+        out.push_str(pre);
+        if !body.is_empty() {
+            if all_bold && let Some(inner) = bold_inner(body) {
+                out.push_str(inner);
+            } else if !all_bold {
+                out.push_str("**");
+                out.push_str(body);
+                out.push_str("**");
+            } else {
+                out.push_str(body);
+            }
+        }
+        out.push_str(post);
+    }
+    Some((from..to, out))
+}
+
 /// If the cursor (byte `at`) is right after an unclosed `[[query`, return
 /// (byte offset of `[[`, query). Used to show link suggestions.
 pub fn link_query(src: &str, at: usize) -> Option<(usize, &str)> {
@@ -1412,5 +1495,31 @@ mod tests {
         assert_eq!(link_query("[[a]] b", 7), None); // already closed
         assert_eq!(link_query("[[a\nb", 5), None); // other line
         assert_eq!(link_query("plain", 5), None);
+    }
+
+    #[test]
+    fn bold_and_search_urls() {
+        let apply = |s: &str, from: usize, to: usize| {
+            let (r, rep) = toggle_bold(s, from, to).unwrap();
+            let mut out = s.to_string();
+            out.replace_range(r, &rep);
+            out
+        };
+        assert_eq!(apply("say hello world", 4, 10), "say **hello** world");
+        assert_eq!(apply("say **hello** world", 4, 13), "say hello world");
+        assert_eq!(apply("say **hello** world", 6, 11), "say hello world");
+        assert_eq!(
+            apply("say **a** and **b**", 4, 19),
+            "say ****a** and **b****"
+        );
+        assert_eq!(apply("one\n\n  two ", 0, 11), "**one**\n\n  **two** ");
+        assert_eq!(apply("**one**\n  **two**", 0, 17), "one\n  two");
+        assert_eq!(toggle_bold("   \n ", 0, 5), None);
+
+        assert_eq!(
+            search_url("  rust   traits & lifetimes/é "),
+            Some("https://duckduckgo.com/?q=rust+traits+%26+lifetimes%2F%C3%A9".into())
+        );
+        assert_eq!(search_url(" \n\t "), None);
     }
 }

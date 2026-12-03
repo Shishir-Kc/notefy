@@ -72,6 +72,7 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Ctrl+Home / Ctrl+End", "Start / end of the note"),
             ("Ctrl+Backspace / Ctrl+Delete", "Delete a word"),
             ("Ctrl+K", "Add a web link (to the selected words, if any)"),
+            ("Ctrl+M", "Insert a math expression (search the list)"),
             ("Ctrl+U", "Delete to the start of the line"),
             ("Esc", "Leave the text (click it to type again)"),
         ],
