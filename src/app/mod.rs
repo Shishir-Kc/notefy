@@ -2,6 +2,7 @@
 //! UI pieces live in submodules, each adding methods to `Notefy`.
 
 mod canvas;
+mod code;
 mod dialogs;
 mod downloads;
 mod editor;
@@ -111,6 +112,16 @@ pub(crate) struct Notefy {
     canvas: canvas::Board,
     /// Canvases drawn in notes (`![[Name.canvas#Space]]`), read when they change.
     embedded: canvas::Embedded,
+    /// Programs run from code blocks, by file: their output.
+    runs: HashMap<PathBuf, crate::code::Run>,
+    /// The note each code file opened in a tab came from, to put edits back.
+    code_note: HashMap<PathBuf, PathBuf>,
+    /// Room under the open note's code blocks for their output (`live::Theme::code_out`).
+    code_gaps: std::rc::Rc<HashMap<usize, f32>>,
+    /// A code block button clicked while drawing the note.
+    code_action: Option<code::CodeAction>,
+    /// The line being typed for a running program's `input()`.
+    code_input: String,
     /// The vault's tasks, and the one being typed on the board.
     tasks: std::rc::Rc<[crate::tasks::Task]>,
     new_task: String,
@@ -195,6 +206,8 @@ enum View {
     Todo,
     /// The `.canvas` file in the tab's `path`.
     Canvas,
+    /// A code file (`codes/python/x.py`) in the code editor.
+    Code,
 }
 
 /// One editor tab: the note it shows (`None` = empty "New tab") and its own history.
@@ -363,6 +376,11 @@ impl Notefy {
             share: None,
             canvas: canvas::Board::open(""),
             embedded: Default::default(),
+            runs: HashMap::new(),
+            code_note: HashMap::new(),
+            code_gaps: Default::default(),
+            code_action: None,
+            code_input: String::new(),
         };
         app.reload_tasks();
         app.refresh();
@@ -490,13 +508,18 @@ impl Notefy {
 
     pub(crate) fn save(&mut self) {
         // a canvas saves itself; `buffer` only holds its file as last read
-        if let (Some(p), true) = (&self.current, self.dirty)
-            && !is_canvas(p)
+        if let (Some(p), true) = (self.current.clone(), self.dirty)
+            && !is_canvas(&p)
         {
-            match fs::write(p, &self.buffer) {
+            match fs::write(&p, &self.buffer) {
                 Ok(_) => {
                     self.dirty = false;
-                    self.cloud_push(p);
+                    self.cloud_push(&p);
+                    if crate::code::is_code(&p) {
+                        self.code_to_note(&p);
+                    } else {
+                        self.store_code();
+                    }
                 }
                 Err(e) => self.flash(format!("Save failed: {e}")),
             }
@@ -531,7 +554,10 @@ impl Notefy {
             }
             None => String::new(),
         };
-        if let Some(p) = path.as_ref().filter(|p| !is_canvas(p)) {
+        if let Some(p) = path
+            .as_ref()
+            .filter(|p| !is_canvas(p) && !crate::code::is_code(p))
+        {
             self.expand_to(p);
             // pick up edits made on the web by way of an older version
             self.cloud(Job::Pull {
@@ -547,14 +573,14 @@ impl Notefy {
             Some(View::Graph) => self.build_graph(),
             Some(View::Todo) => self.reload_tasks(),
             Some(View::Canvas) => self.canvas = canvas::Board::open(&self.buffer),
-            None => {}
+            Some(View::Code) | None => {}
         }
     }
 
     /// Navigate the active tab to `path`, recording it in the tab's history. The graph and the
     /// TO-DO board keep their tab, a canvas gets one of its own.
     pub(crate) fn open(&mut self, path: PathBuf) {
-        if self.view().is_some() || is_canvas(&path) {
+        if self.view().is_some() || is_canvas(&path) || crate::code::is_code(&path) {
             self.open_new_tab(path);
             return;
         }
@@ -643,7 +669,11 @@ impl Notefy {
         {
             Some(i) => self.switch_tab(i),
             None => self.insert_tab(Tab {
-                view: is_canvas(&path).then_some(View::Canvas),
+                view: if is_canvas(&path) {
+                    Some(View::Canvas)
+                } else {
+                    crate::code::is_code(&path).then_some(View::Code)
+                },
                 path: Some(path),
                 ..Default::default()
             }),
@@ -1196,6 +1226,8 @@ impl eframe::App for Notefy {
                     self.todo_view(ui);
                 } else if self.view() == Some(View::Canvas) {
                     self.canvas_view(ui);
+                } else if self.view() == Some(View::Code) {
+                    self.code_view(ui);
                 } else if self.current.is_some() {
                     if self.find_bar {
                         egui::Panel::top("find-bar")

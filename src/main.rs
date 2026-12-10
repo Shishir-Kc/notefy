@@ -7,6 +7,7 @@
 mod app;
 mod browser;
 mod cloud;
+mod code;
 mod config;
 mod gestures;
 mod live;

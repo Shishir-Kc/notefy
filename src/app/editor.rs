@@ -34,6 +34,7 @@ impl Notefy {
             },
             tasks: self.tasks.clone(),
             task_colors: p.task,
+            code_out: self.code_gaps.clone(),
         }
     }
 
@@ -108,6 +109,7 @@ impl Notefy {
                 char_to_byte(&self.buffer, a.min(b))..char_to_byte(&self.buffer, a.max(b))
             });
 
+        self.code_gaps = self.code_gaps(&ctx);
         let theme = self.live_theme(&ctx);
 
         // `[[query` or `{query` right before the cursor -> suggestion popup. Esc already dropped
@@ -282,6 +284,8 @@ impl Notefy {
                         &mut self.buffer
                     };
                     let before = egui::text_edit::TextEditState::load(ui.ctx(), id);
+                    // code block panels go here, under the text (`draw_code_blocks`)
+                    let code_bg = ui.painter().add(egui::Shape::Noop);
                     let out = egui::TextEdit::multiline(text)
                         .id(id)
                         .frame(egui::Frame::NONE)
@@ -295,6 +299,7 @@ impl Notefy {
                     }
                     draw_formulas(ui, &out.galley, out.galley_pos, &theme);
                     let embeds = self.draw_embeds(ui, &out.galley, out.galley_pos, &reveal);
+                    self.draw_code_blocks(ui, &out.galley, out.galley_pos, code_bg);
                     let boxes = draw_checkboxes(ui, &out, &self.buffer, &reveal, &theme, p.bg);
                     let r = &out.response.response;
                     if r.has_focus()
@@ -647,6 +652,9 @@ impl Notefy {
         }
         if let Some(t) = pdf_link {
             self.open_pdf_link(&ctx, &t);
+        }
+        if let Some(a) = self.code_action.take() {
+            self.code_act(&ctx, a);
         }
         if let Some(t) = canvas_link {
             self.open_canvas_link(&t);

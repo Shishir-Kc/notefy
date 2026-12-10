@@ -133,6 +133,11 @@ pub(crate) mod icon {
     pub const GLOBE: &str = "\u{eb01}";
     pub const HELP: &str = "\u{eb32}";
     pub const MATH: &str = "\u{eb64}";
+    pub const PLAY: &str = "\u{eb2c}";
+    pub const STOP: &str = "\u{ead7}";
+    pub const OPEN_EXTERNAL: &str = "\u{eb14}";
+    pub const TERMINAL: &str = "\u{ea85}";
+    pub const CLEAR: &str = "\u{eabf}";
     /// GitHub Octicons "git-branch": the graph view.
     pub const GRAPH: &str = "\u{f418}";
 }

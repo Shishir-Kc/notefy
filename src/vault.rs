@@ -32,6 +32,8 @@ pub(crate) struct Dir {
 pub(crate) const SOURCE_DIR: &str = "Source";
 /// Vault folder new canvases go to.
 pub(crate) const CANVAS_DIR: &str = "Canvas";
+/// Vault folder code blocks are stored in (`code.rs`), by language; never in the file tree.
+pub(crate) const CODES_DIR: &str = "codes";
 
 pub(crate) const SKIP_DIRS: &[&str] = &["node_modules", "target"];
 
@@ -60,7 +62,8 @@ pub(crate) fn scan_dir(root: &Path, dir: &Path, notes: &mut Vec<Note>) -> Option
             if let Some(child) = scan_dir(root, &path, notes) {
                 // only PDFs or canvases in it: the Source and Canvas popups show those
                 let empty = child.dirs.is_empty() && child.files.is_empty();
-                if empty && dir == root && (fname == SOURCE_DIR || fname == CANVAS_DIR) {
+                let ours = empty && (fname == SOURCE_DIR || fname == CANVAS_DIR);
+                if dir == root && (ours || fname == CODES_DIR) {
                     continue;
                 }
                 node.dirs.push(child);
@@ -105,7 +108,7 @@ pub(crate) fn is_canvas_link(target: &str) -> bool {
     !target.contains("://") && is_canvas(Path::new(link_path(target)))
 }
 
-fn is_md(path: &Path) -> bool {
+pub(crate) fn is_md(path: &Path) -> bool {
     path.extension()
         .is_some_and(|x| x.eq_ignore_ascii_case("md"))
 }
@@ -759,6 +762,10 @@ mod tests {
             (vec![v.join("note.md")], vec!["sub".to_string()])
         );
         fs::write(source.join("n.md"), "").unwrap();
+        assert_eq!(dirs(), ["Source", "sub"]);
+        // never the code blocks' files
+        fs::create_dir_all(v.join(CODES_DIR).join("python")).unwrap();
+        fs::write(v.join(CODES_DIR).join("odd.md"), "").unwrap();
         assert_eq!(dirs(), ["Source", "sub"]);
         fs::remove_dir_all(&out).unwrap();
         fs::remove_dir_all(&v).unwrap();

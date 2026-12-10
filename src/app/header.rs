@@ -34,6 +34,11 @@ impl Notefy {
             .map(|t| match t.view {
                 Some(View::Graph) => "Graph".into(),
                 Some(View::Todo) => "TO-DO".into(),
+                Some(View::Code) => t
+                    .path
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .map_or("Code".into(), |s| s.to_string_lossy().into_owned()),
                 Some(View::Canvas) | None => {
                     let name = t.path.as_ref().and_then(|t| t.file_stem());
                     name.map_or("New tab".into(), |s| s.to_string_lossy().into_owned())
