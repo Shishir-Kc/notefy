@@ -19,6 +19,8 @@ pub(crate) enum Tool {
     Rect,
     Ellipse,
     Text,
+    /// A named area (dashed frame) a note can show: `![[Name.canvas#Space name]]`.
+    Space,
     // ready-made shapes, drawn from corner to corner like `Rect` (see `SHAPES`)
     Terminal,
     Diamond,
@@ -77,7 +79,7 @@ const SHAPES: [(&str, &[(Tool, &str)]); 3] = [
 ];
 
 /// The toolbar: tool, its glyph, tooltip and key.
-const TOOLS: [(Tool, &str, &str, Key); 7] = [
+const TOOLS: [(Tool, &str, &str, Key); 8] = [
     (Tool::Select, "↖", "Select and move (V)", Key::V),
     (Tool::Pen, "\u{ea73}", "Pen (P)", Key::P),
     (Tool::Line, "╱", "Line (L)", Key::L),
@@ -85,6 +87,12 @@ const TOOLS: [(Tool, &str, &str, Key); 7] = [
     (Tool::Rect, "□", "Rectangle (R)", Key::R),
     (Tool::Ellipse, "◯", "Ellipse (O)", Key::O),
     (Tool::Text, "T", "Text (T)", Key::T),
+    (
+        Tool::Space,
+        "⬚",
+        "Space (S): a named area a note can show",
+        Key::S,
+    ),
 ];
 
 /// Item colors; 0 is the theme's text color.
@@ -98,6 +106,8 @@ const COLORS: [Color32; 5] = [
 
 const STROKE: f32 = 2.0;
 const TEXT_SIZE: f32 = 20.0;
+/// A space's name, above its frame.
+const LABEL_SIZE: f32 = 14.0;
 /// How near (screen pixels) a click must be to pick an item.
 const SLOP: f32 = 6.0;
 
@@ -111,6 +121,7 @@ impl Tool {
             Tool::Rect => "rect",
             Tool::Ellipse => "ellipse",
             Tool::Text => "text",
+            Tool::Space => "space",
             Tool::Terminal => "terminal",
             Tool::Diamond => "diamond",
             Tool::Data => "data",
@@ -167,7 +178,12 @@ pub(crate) struct Board {
     handle: Option<usize>,
     /// The file isn't a canvas we can read: shown empty and never saved over.
     broken: bool,
+    /// Name of a space to fit in the view next frame (opened by a link to it).
+    pub(crate) focus: Option<String>,
 }
+
+/// Canvas files drawn in notes, by path: when last read, and their items.
+pub(crate) type Embedded = HashMap<PathBuf, (std::time::SystemTime, Vec<Item>)>;
 
 impl Board {
     pub(crate) fn open(src: &str) -> Self {
@@ -499,11 +515,196 @@ fn hits(kind: Tool, pts: &[Pos2], bounds: Rect, p: Pos2) -> bool {
             pts.windows(2).any(|w| seg_dist(p, w[0], w[1]) <= SLOP)
                 || pts.first().is_some_and(|a| a.distance(p) <= SLOP)
         }
+        // its frame or name, so what is inside stays clickable
+        Tool::Space => {
+            let c = [
+                bounds.left_top(),
+                bounds.right_top(),
+                bounds.right_bottom(),
+                bounds.left_bottom(),
+            ];
+            let label =
+                Rect::from_min_max(bounds.left_top() - Vec2::new(0.0, 24.0), bounds.right_top());
+            (0..4).any(|i| seg_dist(p, c[i], c[(i + 1) % 4]) <= SLOP) || label.contains(p)
+        }
         _ => bounds.expand(SLOP).contains(p),
     }
 }
 
+/// Where a space's name goes, above its frame `r` (screen), at `size` points.
+fn label_at(r: Rect, size: f32) -> Pos2 {
+    r.left_top() - Vec2::new(0.0, size * 1.4)
+}
+
+/// Draw `items`, `screen` turning canvas points into screen ones (`zoom` pixels per unit);
+/// gives each item's screen points and bounds, for hit-testing. `typing`: a text not drawn.
+fn paint<'a>(
+    painter: &egui::Painter,
+    items: impl IntoIterator<Item = &'a Item>,
+    screen: impl Fn(Pos2) -> Pos2,
+    zoom: f32,
+    p: &Palette,
+    typing: Option<usize>,
+) -> Vec<(Vec<Pos2>, Rect)> {
+    let color = |i: usize| if i == 0 { p.text } else { COLORS[i] };
+    let mut shown = vec![];
+    for (i, it) in items.into_iter().enumerate() {
+        let mut pts: Vec<Pos2> = it.points.iter().map(|&c| screen(c)).collect();
+        if matches!(it.kind, Tool::Line | Tool::Arrow) {
+            pts = smooth(&pts); // hit-tested along the curve, too
+        }
+        let stroke = Stroke::new(STROKE * zoom, color(it.color));
+        let mut bounds = Rect::from_points(&pts);
+        match it.kind {
+            Tool::Pen | Tool::Line => {
+                painter.add(Shape::line(pts.clone(), stroke));
+            }
+            Tool::Arrow => {
+                painter.add(Shape::line(pts.clone(), stroke));
+                // the head follows the curve's last bit
+                let z = pts[pts.len() - 1];
+                let tail = pts.iter().rev().find(|q| q.distance(z) > 4.0 * zoom);
+                if let Some(&a) = tail {
+                    let dir = (z - a).normalized() * 14.0 * zoom;
+                    for angle in [0.5, -0.5] {
+                        let back = egui::emath::Rot2::from_angle(angle) * dir;
+                        painter.line_segment([z, z - back], stroke);
+                    }
+                }
+            }
+            Tool::Rect => {
+                painter.rect_stroke(bounds, 2.0 * zoom, stroke, StrokeKind::Middle);
+            }
+            Tool::Ellipse => {
+                painter.add(Shape::ellipse_stroke(
+                    bounds.center(),
+                    bounds.size() / 2.0,
+                    stroke,
+                ));
+            }
+            Tool::Text => {
+                let font = FontId::proportional(TEXT_SIZE * zoom);
+                let galley = painter.layout_no_wrap(it.text.clone(), font, stroke.color);
+                bounds = Rect::from_min_size(pts[0], galley.size());
+                if typing != Some(i) {
+                    painter.galley(pts[0], galley, stroke.color);
+                }
+            }
+            Tool::Space => {
+                let c = if it.color == 0 { p.muted } else { stroke.color };
+                let r = bounds;
+                let frame = [
+                    r.left_top(),
+                    r.right_top(),
+                    r.right_bottom(),
+                    r.left_bottom(),
+                    r.left_top(),
+                ];
+                painter.extend(Shape::dashed_line(&frame, Stroke::new(1.5, c), 8.0, 5.0));
+                if typing != Some(i) {
+                    let font = FontId::proportional(LABEL_SIZE * zoom);
+                    let galley = painter.layout_no_wrap(it.text.clone(), font, c);
+                    painter.galley(label_at(r, LABEL_SIZE * zoom), galley, c);
+                }
+            }
+            Tool::Select => {}
+            shape => {
+                for line in outline(shape, bounds) {
+                    painter.add(Shape::line(line, stroke));
+                }
+            }
+        }
+        shown.push((pts, bounds));
+    }
+    shown
+}
+
 impl Notefy {
+    /// Draw the canvas spaces of the open note (`![[Name.canvas#Space]]`) in the rows
+    /// `live::layout` left for them; gives where each is and its link, for clicks.
+    pub(crate) fn draw_embeds(
+        &mut self,
+        ui: &egui::Ui,
+        galley: &egui::Galley,
+        pos: Pos2,
+        reveal: &Option<std::ops::RangeInclusive<usize>>,
+    ) -> Vec<(Rect, String)> {
+        let p = self.pal();
+        let dir = self.base_dir();
+        let embeds: Vec<(usize, usize, String)> = crate::live::canvas_embeds(&self.buffer)
+            .into_iter()
+            .map(|(l, c, t)| (l, c, t.to_string()))
+            .collect();
+        let mut out = vec![];
+        for (line, ch, target) in embeds {
+            if reveal.as_ref().is_some_and(|r| r.contains(&line)) {
+                continue; // being edited: shown as text
+            }
+            let row = galley
+                .pos_from_cursor(egui::text::CCursor::new(ch))
+                .translate(pos.to_vec2());
+            let rect = Rect::from_min_size(
+                pos2(pos.x, row.top() + 4.0),
+                Vec2::new(galley.job.wrap.max_width, row.height() - 8.0),
+            );
+            let (file, name) = target.split_once('#').unwrap_or((&target, ""));
+            let path = file_among(&self.canvases, &self.vault, &dir, file, is_canvas);
+            if let Some(path) = &path {
+                self.read_embedded(path);
+            }
+            let items = path.and_then(|p| self.embedded.get(&p)).map(|e| &e.1);
+            let space = items.and_then(|its| {
+                its.iter()
+                    .find(|i| i.kind == Tool::Space && i.text == name.trim())
+            });
+            ui.painter()
+                .rect_stroke(rect, 6.0, Stroke::new(1.0, p.border), StrokeKind::Inside);
+            match (items, space) {
+                (Some(its), Some(s)) => {
+                    let area = Rect::from_points(&s.points);
+                    let inner = rect.shrink(16.0);
+                    let zoom = (inner.width() / area.width())
+                        .min(inner.height() / area.height())
+                        .min(2.0);
+                    let origin = inner.center() - area.size() * zoom / 2.0;
+                    let screen = |c: Pos2| origin + (c - area.min) * zoom;
+                    // only what is inside the space
+                    let painter = ui.painter_at(Rect::from_min_size(origin, area.size() * zoom));
+                    let inside = its.iter().filter(|i| i.kind != Tool::Space);
+                    paint(&painter, inside, screen, zoom, p, None);
+                }
+                _ => {
+                    let why = match items {
+                        Some(_) => format!("No space \"{name}\" in {file}"),
+                        None => format!("No canvas named \"{file}\""),
+                    };
+                    ui.painter().text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        why,
+                        FontId::proportional(14.0),
+                        p.muted,
+                    );
+                }
+            }
+            out.push((rect, target));
+        }
+        out
+    }
+
+    /// Read a canvas drawn in a note into `embedded`, again when the file changed.
+    fn read_embedded(&mut self, path: &Path) {
+        let Ok(time) = fs::metadata(path).and_then(|m| m.modified()) else {
+            return;
+        };
+        if self.embedded.get(path).is_some_and(|e| e.0 == time) {
+            return;
+        }
+        let items = fs::read_to_string(path).ok().and_then(|s| parse(&s));
+        self.embedded
+            .insert(path.to_path_buf(), (time, items.unwrap_or_default()));
+    }
+
     pub(crate) fn new_canvas(&mut self) {
         let dir = self.vault.join(CANVAS_DIR);
         let path = (0..)
@@ -525,7 +726,12 @@ impl Notefy {
     /// Open the canvas a `[[Name.canvas]]` link in the open note means, in a tab of its own.
     pub(crate) fn open_canvas_link(&mut self, target: &str) {
         match find_canvas(&self.vault, &self.base_dir(), target) {
-            Some(path) => self.open_new_tab(path),
+            Some(path) => {
+                self.open_new_tab(path);
+                if let Some((_, space)) = target.split_once('#') {
+                    self.canvas.focus = Some(space.trim().into());
+                }
+            }
             None => self.flash(format!("No canvas named \"{target}\"")),
         }
     }
@@ -629,6 +835,18 @@ impl Notefy {
 
         let b = &mut self.canvas;
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        if let Some(name) = b.focus.take()
+            && let Some(s) = b
+                .items
+                .iter()
+                .find(|i| i.kind == Tool::Space && i.text == name)
+        {
+            let area = Rect::from_points(&s.points).expand(40.0);
+            b.zoom = (rect.width() / area.width())
+                .min(rect.height() / area.height())
+                .clamp(0.1, 8.0);
+            b.pan = area.center().to_vec2() - rect.size() / 2.0 / b.zoom;
+        }
         let painter = ui.painter_at(rect);
         let (origin, zoom) = (rect.min, b.zoom);
         let pan = b.pan;
@@ -637,62 +855,15 @@ impl Notefy {
         let color = |i: usize| if i == 0 { p.text } else { COLORS[i] };
 
         // draw everything, keeping each item's screen points and bounds for hit-testing
-        let mut shown: Vec<(Vec<Pos2>, Rect)> = vec![];
         let typing = b.typing.map(|t| t.0);
-        for (i, it) in b.items.iter().chain(&b.drawing).enumerate() {
-            let mut pts: Vec<Pos2> = it.points.iter().map(|&c| screen(c)).collect();
-            if matches!(it.kind, Tool::Line | Tool::Arrow) {
-                pts = smooth(&pts); // hit-tested along the curve, too
-            }
-            let stroke = Stroke::new(STROKE * zoom, color(it.color));
-            let mut bounds = Rect::from_points(&pts);
-            match it.kind {
-                Tool::Pen => {
-                    painter.add(Shape::line(pts.clone(), stroke));
-                }
-                Tool::Line => {
-                    painter.add(Shape::line(pts.clone(), stroke));
-                }
-                Tool::Arrow => {
-                    painter.add(Shape::line(pts.clone(), stroke));
-                    // the head follows the curve's last bit
-                    let z = pts[pts.len() - 1];
-                    let tail = pts.iter().rev().find(|q| q.distance(z) > 4.0 * zoom);
-                    if let Some(&a) = tail {
-                        let dir = (z - a).normalized() * 14.0 * zoom;
-                        for angle in [0.5, -0.5] {
-                            let back = egui::emath::Rot2::from_angle(angle) * dir;
-                            painter.line_segment([z, z - back], stroke);
-                        }
-                    }
-                }
-                Tool::Rect => {
-                    painter.rect_stroke(bounds, 2.0 * zoom, stroke, StrokeKind::Middle);
-                }
-                Tool::Ellipse => {
-                    painter.add(Shape::ellipse_stroke(
-                        bounds.center(),
-                        bounds.size() / 2.0,
-                        stroke,
-                    ));
-                }
-                Tool::Text => {
-                    let font = FontId::proportional(TEXT_SIZE * zoom);
-                    let galley = painter.layout_no_wrap(it.text.clone(), font, stroke.color);
-                    bounds = Rect::from_min_size(pts[0], galley.size());
-                    if typing != Some(i) {
-                        painter.galley(pts[0], galley, stroke.color);
-                    }
-                }
-                Tool::Select => {}
-                shape => {
-                    for line in outline(shape, bounds) {
-                        painter.add(Shape::line(line, stroke));
-                    }
-                }
-            }
-            shown.push((pts, bounds));
-        }
+        let mut shown = paint(
+            &painter,
+            b.items.iter().chain(&b.drawing),
+            screen,
+            zoom,
+            p,
+            typing,
+        );
         shown.truncate(b.items.len());
         // one line or arrow alone shows its points, to drag; anything else a box
         let handles: Vec<Pos2> = match b.selected[..] {
@@ -794,6 +965,13 @@ impl Notefy {
                 if matches!(d.kind, Tool::Line | Tool::Arrow) {
                     bendable(&mut d.points);
                 }
+                let space = d.kind == Tool::Space;
+                if space {
+                    let r = Rect::from_points(&d.points);
+                    d.points = vec![r.min, r.max]; // its name sits on the top left
+                    let n = b.items.iter().filter(|i| i.kind == Tool::Space).count();
+                    d.text = format!("Space {}", n + 1);
+                }
                 b.before = Some(b.items.clone());
                 // like Excalidraw: a drawn shape is selected, ready to move (the pen keeps drawing)
                 if d.kind != Tool::Pen {
@@ -801,6 +979,13 @@ impl Notefy {
                     b.selected = vec![b.items.len()];
                 }
                 b.items.push(d);
+                changed |= b.commit();
+                if space {
+                    // name it right away
+                    b.before = Some(b.items.clone());
+                    b.typing = Some((b.items.len() - 1, false));
+                    b.selected.clear();
+                }
             }
             changed |= b.commit();
         }
@@ -808,7 +993,7 @@ impl Notefy {
             && let Some(c) = resp.interact_pointer_pos()
         {
             let on = hit(c);
-            let text_on = on.filter(|&i| b.items[i].kind == Tool::Text);
+            let text_on = on.filter(|&i| matches!(b.items[i].kind, Tool::Text | Tool::Space));
             b.selected = on.into_iter().collect();
             // a click while typing only ends the typing
             let write = b.tool == Tool::Text || (resp.double_clicked() && text_on.is_some());
@@ -833,17 +1018,28 @@ impl Notefy {
         // the text being typed, in a box over the canvas
         if let Some((i, focused)) = b.typing {
             let it = &mut b.items[i];
-            let font = FontId::proportional(TEXT_SIZE * zoom);
-            let at = screen(it.points[0]);
+            let space = it.kind == Tool::Space;
+            let ts = if space { LABEL_SIZE } else { TEXT_SIZE } * zoom;
+            let font = FontId::proportional(ts);
             // a text just created this frame isn't in `shown` yet
             let size = shown.get(i).map_or(egui::Vec2::ZERO, |s| s.1.size());
-            let w = (size.x + 40.0 * zoom).max(120.0);
-            let h = size.y.max(TEXT_SIZE * zoom) + TEXT_SIZE * zoom;
-            let area = Rect::from_min_size(at, egui::vec2(w, h));
+            let area = if space {
+                let at = label_at(Rect::from_min_size(screen(it.points[0]), size), ts);
+                Rect::from_min_size(at, egui::vec2(size.x.max(160.0), ts * 1.4))
+            } else {
+                let w = (size.x + 40.0 * zoom).max(120.0);
+                let h = size.y.max(ts) + ts;
+                Rect::from_min_size(screen(it.points[0]), egui::vec2(w, h))
+            };
+            // a space's name is one line: Enter ends it
+            let edit = if space {
+                TextEdit::singleline(&mut it.text)
+            } else {
+                TextEdit::multiline(&mut it.text)
+            };
             let r = ui.put(
                 area,
-                TextEdit::multiline(&mut it.text)
-                    .frame(egui::Frame::NONE)
+                edit.frame(egui::Frame::NONE)
                     .margin(Margin::ZERO)
                     .font(font)
                     .text_color(color(it.color))
@@ -853,7 +1049,13 @@ impl Notefy {
                 r.request_focus();
                 b.typing = Some((i, true));
             } else if !r.has_focus() || ctx.input(|i| i.key_pressed(Key::Escape)) {
-                if b.items[i].text.trim().is_empty() {
+                let it = &mut b.items[i];
+                if it.kind == Tool::Space {
+                    it.text = it.text.trim().to_string();
+                    if it.text.is_empty() {
+                        it.text = "Space".into();
+                    }
+                } else if it.text.trim().is_empty() {
                     b.items.remove(i);
                 }
                 b.typing = None;
@@ -1107,5 +1309,15 @@ mod tests {
         assert!(!hits(Tool::Line, &line, b, pos2(120.0, 0.0)));
         let r = Rect::from_min_max(pos2(0.0, 0.0), pos2(50.0, 50.0));
         assert!(hits(Tool::Rect, &[r.min, r.max], r, pos2(25.0, 25.0)));
+        // a space: its frame and name, not what is inside it
+        assert!(hits(Tool::Space, &[r.min, r.max], r, pos2(50.0, 25.0)));
+        assert!(hits(Tool::Space, &[r.min, r.max], r, pos2(10.0, -10.0)));
+        assert!(!hits(Tool::Space, &[r.min, r.max], r, pos2(25.0, 25.0)));
+        let src = r#"{"items":[{"kind":"space","points":[0,0,50,50],"text":"Logic"}]}"#;
+        let items = parse(src).unwrap();
+        assert_eq!(
+            (items[0].kind, items[0].text.as_str()),
+            (Tool::Space, "Logic")
+        );
     }
 }

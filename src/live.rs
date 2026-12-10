@@ -176,6 +176,32 @@ pub fn formulas(job: &LayoutJob, th: &Theme) -> Vec<Placed> {
     out
 }
 
+/// Height of a canvas space drawn in a note, in font sizes.
+/// shortcut: fixed, the drawing is fitted inside; size it from the space's shape if that looks empty.
+pub const EMBED_H: f32 = 18.0;
+
+/// The canvas space a line draws: `![[Name.canvas#Space]]` alone on it (gives `Name.canvas#Space`).
+pub fn canvas_embed(line: &str) -> Option<&str> {
+    let t = line.trim().strip_prefix("![[")?.strip_suffix("]]")?;
+    let (file, space) = t.split_once('#')?;
+    let ok = !t.contains("]]") && !space.trim().is_empty();
+    (ok && file.to_ascii_lowercase().ends_with(".canvas")).then_some(t)
+}
+
+/// Canvas spaces drawn in `src`, outside code blocks: (line index, its first char, target).
+pub fn canvas_embeds(src: &str) -> Vec<(usize, usize, &str)> {
+    let (mut out, mut in_code, mut chars) = (vec![], false, 0);
+    for (idx, line) in src.split_inclusive('\n').enumerate() {
+        if line.trim_start().starts_with("```") {
+            in_code = !in_code;
+        } else if !in_code && let Some(t) = canvas_embed(line) {
+            out.push((idx, chars, t));
+        }
+        chars += line.chars().count();
+    }
+    out
+}
+
 /// Width of the painted task checkbox gap, in font sizes.
 pub const TASK_W: f32 = 1.4;
 
@@ -437,6 +463,19 @@ pub fn layout(
             if !nl.is_empty() {
                 job.append(nl, 0.0, base.clone());
             }
+            continue;
+        }
+
+        // a canvas space: the line hidden, as tall as the drawing `editor` paints there
+        if !in_code
+            && !reveal.as_ref().is_some_and(|r| r.contains(&idx))
+            && canvas_embed(line).is_some()
+        {
+            let tall = TextFormat {
+                line_height: Some(th.size * EMBED_H),
+                ..hidden.clone()
+            };
+            job.append(raw, 0.0, tall);
             continue;
         }
 
@@ -1196,11 +1235,29 @@ mod tests {
     fn layout_preserves_text() {
         let src = "# Title\n\nSome **bold**, *it*, `code`, ~~x~~, ==hl== and [[Note|alias]] + [a](http://x).\n\
                    - item\n- [ ] todo\n- [x] done\n1. one\n> quote\n---\n```rust\nlet a_b = 1;\n```\nsnake_case_name **unclosed\nü **ñ** é\n\n| A | Bé |\n|---|:-:|\n| 1 |  |\n| x | y | extra |\n\n\
-                   Inline $x^2$, $é$, \\$5 $\\nope$ **$a_1$**\n$$\n\n\\frac{a}{b}\n$$\n  $$y$$ \n$$z$$ text\n$$ open\n# {büro A} {gone} **{Büro a}** {open";
+                   Inline $x^2$, $é$, \\$5 $\\nope$ **$a_1$**\n$$\n\n\\frac{a}{b}\n$$\n  $$y$$ \n$$z$$ text\n$$ open\n# {büro A} {gone} **{Büro a}** {open\n\
+                   ![[Dé.canvas#Zone ü]]\n";
         for reveal in [None, Some(0..=0), Some(0..=20)] {
             let job = layout(src, reveal, Some(5..5), &th(), 500.0);
             assert_eq!(job.text, src);
         }
+    }
+
+    #[test]
+    fn finds_canvas_embeds() {
+        let src = "![[A.canvas#Logic]]\n  ![[b.CANVAS#x y]] \n```\n![[C.canvas#In code]]\n```\n\
+                   ![[D.canvas]]\n![[E.canvas#]]\n![[F.md#x]]\ntext ![[G.canvas#x]]\n![[é.canvas#é]]";
+        let found: Vec<_> = canvas_embeds(src).into_iter().map(|e| (e.0, e.2)).collect();
+        assert_eq!(
+            found,
+            [
+                (0, "A.canvas#Logic"),
+                (1, "b.CANVAS#x y"),
+                (9, "é.canvas#é")
+            ]
+        );
+        let at = canvas_embeds(src)[2].1;
+        assert_eq!(src.chars().nth(at), Some('!'));
     }
 
     #[test]

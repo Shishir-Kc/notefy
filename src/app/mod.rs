@@ -109,6 +109,8 @@ pub(crate) struct Notefy {
     graph: Option<Graph>,
     /// The canvas in the active tab (when it shows one).
     canvas: canvas::Board,
+    /// Canvases drawn in notes (`![[Name.canvas#Space]]`), read when they change.
+    embedded: canvas::Embedded,
     /// The vault's tasks, and the one being typed on the board.
     tasks: std::rc::Rc<[crate::tasks::Task]>,
     new_task: String,
@@ -358,6 +360,7 @@ impl Notefy {
             update: None,
             share: None,
             canvas: canvas::Board::open(""),
+            embedded: Default::default(),
         };
         app.reload_tasks();
         app.refresh();

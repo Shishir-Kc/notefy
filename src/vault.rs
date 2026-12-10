@@ -169,7 +169,11 @@ pub(crate) fn create_note(path: &Path) -> std::io::Result<()> {
 fn link_path(target: &str) -> &str {
     let t = target.trim().trim_start_matches('<').trim_end_matches('>');
     match t.rsplit_once('#') {
-        Some((file, _)) if is_pdf(Path::new(file)) || is_md(Path::new(file)) => file,
+        Some((file, _))
+            if is_pdf(Path::new(file)) || is_md(Path::new(file)) || is_canvas(Path::new(file)) =>
+        {
+            file
+        }
         _ => t,
     }
 }
@@ -196,7 +200,7 @@ pub(crate) fn find_canvas(vault: &Path, dir: &Path, target: &str) -> Option<Path
 }
 
 /// The file of the kind `is` that a link means (see `find_pdf`).
-fn file_among(
+pub(crate) fn file_among(
     files: &[PathBuf],
     vault: &Path,
     dir: &Path,

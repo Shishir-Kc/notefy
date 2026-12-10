@@ -291,6 +291,7 @@ impl Notefy {
                         draw_table_grids(ui, &out, &tables, p.border);
                     }
                     draw_formulas(ui, &out.galley, out.galley_pos, &theme);
+                    let embeds = self.draw_embeds(ui, &out.galley, out.galley_pos, &reveal);
                     let boxes = draw_checkboxes(ui, &out, &self.buffer, &reveal, &theme, p.bg);
                     let r = &out.response.response;
                     if r.has_focus()
@@ -357,6 +358,9 @@ impl Notefy {
                     }
                     // pointing hand over links a click would follow
                     if let Some(pos) = r.hover_pos() {
+                        if embeds.iter().any(|e| e.0.contains(pos)) {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
                         let c = out.galley.cursor_from_pos(pos - out.galley_pos);
                         let byte = char_to_byte(&self.buffer, c.index.0);
                         if let Some((_, span)) = live::link_at(&self.buffer, byte)
@@ -372,6 +376,11 @@ impl Notefy {
                     let ctrl = ui.input(|i| i.modifiers.command);
                     if r.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
                         self.pressed_link = r.interact_pointer_pos().and_then(|pos| {
+                            // a canvas space drawn in the note opens the canvas there
+                            if let Some((_, t)) = embeds.iter().find(|e| e.0.contains(pos)) {
+                                let state = before.clone().unwrap_or_default();
+                                return Some((live::LinkHit::Wiki(t.clone()), state));
+                            }
                             let c = out.galley.cursor_from_pos(pos - out.galley_pos);
                             let byte = char_to_byte(&self.buffer, c.index.0);
                             let (hit, span) = live::link_at(&self.buffer, byte)?;
