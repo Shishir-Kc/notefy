@@ -158,7 +158,7 @@ impl Notefy {
     pub(crate) fn pdf_pane(&mut self, ui: &mut egui::Ui) {
         self.browser_events(ui.ctx());
         // taken every frame, so a pinch over the note doesn't zoom a PDF opened later
-        let pinch = crate::gestures::take_pinch();
+        let pinch = crate::gestures::take_pinch(ui.ctx());
         let room = ui.available_width();
         // too narrow for both (sidebar open in a small window): back when there is room
         let show = room >= 360.0 && !self.pdfs.is_empty() && !self.pdf_hidden;
@@ -413,6 +413,10 @@ impl PdfPane {
         // the point that stays put on a zoom: under the fingers / pointer, else the middle
         let mut anchor = view.size() / 2.0;
         if let Some(pos) = ui.ctx().pointer_hover_pos().filter(|p| view.contains(*p)) {
+            if crate::gestures::listening() {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(100));
+            }
             let k = ui.input(|i| i.zoom_delta()) * pinch;
             if k != 1.0 {
                 self.zoom = (self.zoom * k).clamp(0.25, 8.0);
