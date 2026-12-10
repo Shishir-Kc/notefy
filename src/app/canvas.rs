@@ -692,6 +692,43 @@ impl Notefy {
         out
     }
 
+    /// Spaces for the `[[` popup: typed as `Name.canvas#part`, that canvas's whose name has
+    /// `part`; else any whose name, or its canvas's, has `query` (none for an empty one).
+    pub(super) fn space_suggestions(&mut self, query: &str) -> Vec<Suggestion> {
+        let (file, part) = match query.split_once('#') {
+            Some((f, part)) => (Some(f), part),
+            None => (None, query),
+        };
+        let part = part.trim().to_lowercase();
+        if file.is_none() && part.is_empty() {
+            return vec![];
+        }
+        let canvases = match file {
+            Some(f) => {
+                let dir = self.base_dir();
+                file_among(&self.canvases, &self.vault, &dir, f, is_canvas)
+                    .into_iter()
+                    .collect()
+            }
+            None => self.canvases.clone(),
+        };
+        let mut out = vec![];
+        for c in canvases {
+            self.read_embedded(&c);
+            let canvas_has = file.is_none()
+                && c.file_stem()
+                    .is_some_and(|n| n.to_string_lossy().to_lowercase().contains(&part));
+            let items = self.embedded.get(&c).map_or(&[][..], |e| &e.1);
+            for it in items.iter().filter(|i| i.kind == Tool::Space) {
+                if canvas_has || it.text.to_lowercase().contains(&part) {
+                    out.push(Suggestion::Space(c.clone(), it.text.clone()));
+                }
+            }
+        }
+        out.truncate(30);
+        out
+    }
+
     /// Read a canvas drawn in a note into `embedded`, again when the file changed.
     fn read_embedded(&mut self, path: &Path) {
         let Ok(time) = fs::metadata(path).and_then(|m| m.modified()) else {

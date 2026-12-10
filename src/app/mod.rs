@@ -231,6 +231,8 @@ enum Suggestion {
     File(PathBuf),
     /// A task (`{`).
     Task(crate::tasks::Task),
+    /// A canvas and the name of one of its spaces (`[[`), inserted as `![[Name.canvas#Space]]`.
+    Space(PathBuf, String),
 }
 
 #[derive(Default)]

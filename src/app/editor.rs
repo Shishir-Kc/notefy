@@ -131,6 +131,8 @@ impl Notefy {
             && self.link.last_query.as_deref() != Some(q)
         {
             self.link.results = match q.strip_prefix("[[") {
+                // `[[Name.canvas#` : its spaces
+                Some(q) if q.contains('#') && is_canvas_link(q) => self.space_suggestions(q),
                 Some(q) => {
                     let mut files = if q.trim().is_empty() {
                         self.notes.iter().take(50).map(|n| n.path.clone()).collect()
@@ -138,7 +140,8 @@ impl Notefy {
                         search_notes(&self.notes, q)
                     };
                     add_pdfs(&mut files, &self.vault, q);
-                    files.into_iter().map(Suggestion::File).collect()
+                    let files = files.into_iter().map(Suggestion::File);
+                    files.chain(self.space_suggestions(q)).collect()
                 }
                 None => {
                     let q = q[1..].trim().to_lowercase();
@@ -571,6 +574,14 @@ impl Notefy {
                                                             icon::TODO,
                                                             Some(p.task[t.status as usize]),
                                                         ),
+                                                        Suggestion::Space(c, name) => (
+                                                            name.as_str().into(),
+                                                            c.file_name()
+                                                                .unwrap_or_default()
+                                                                .to_string_lossy(),
+                                                            icon::CANVAS,
+                                                            None,
+                                                        ),
                                                     };
                                                     let active = i == self.link.sel;
                                                     let (rect, r) = ui.allocate_exact_size(
@@ -737,6 +748,20 @@ impl Notefy {
             }
             Suggestion::File(f) => (wikilink(&self.notes, f), "]]"),
             Suggestion::Task(t) => (format!("{{{}}}", t.name), "}"),
+            Suggestion::Space(c, name) => {
+                // drawn in the note when alone on its line (`live::canvas_embed`)
+                let link = pdf_wikilink(&self.vault, &self.base_dir(), c);
+                let target = link[2..link.len() - 2]
+                    .split('|')
+                    .next()
+                    .unwrap_or_default();
+                let bang = if self.buffer[..start].ends_with('!') {
+                    ""
+                } else {
+                    "!"
+                };
+                (format!("{bang}[[{target}#{name}]]"), "]]")
+            }
         };
         if self.buffer[end..].starts_with(close) {
             end += close.len();
@@ -1224,6 +1249,65 @@ mod tests {
             let target = link.trim_matches(['[', ']']).split('|').next().unwrap();
             assert_eq!(find_pdf(&dir, &dir, target), Some(dir.join(f)), "{link}");
         }
+        app.dirty = false;
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn popup_offers_canvas_spaces() {
+        let dir = std::env::temp_dir().join(format!("notefy-spaces-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("Canvas")).unwrap();
+        let note = dir.join("a.md");
+        fs::write(&note, "").unwrap();
+        let space = |n: &str| format!(r#"{{"kind":"space","points":[0,0,9,9],"text":"{n}"}}"#);
+        let items = format!("{},{}", space("Logic gates"), space("Flow"));
+        fs::write(
+            dir.join("Canvas/Diagram.canvas"),
+            format!(r#"{{"items":[{items}]}}"#),
+        )
+        .unwrap();
+        let mut app = Notefy::with_vault(dir.clone());
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let frame = |app: &mut Notefy, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| app.editor(ui));
+            out.textures_delta.clear();
+        };
+        let enter = egui::Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        app.open(note);
+        frame(&mut app, vec![]);
+        ctx.memory_mut(|m| m.request_focus(editor_id()));
+        frame(&mut app, vec![]);
+        // by the space's name
+        frame(&mut app, vec![egui::Event::Text("[[logic".into())]);
+        frame(&mut app, vec![]);
+        let logic = Suggestion::Space(dir.join("Canvas/Diagram.canvas"), "Logic gates".into());
+        assert_eq!(app.link.results, [logic]);
+        frame(&mut app, vec![enter.clone()]);
+        assert_eq!(app.buffer, "![[Diagram.canvas#Logic gates]]");
+        // after `Name.canvas#`: all of that canvas's spaces
+        frame(
+            &mut app,
+            vec![egui::Event::Text("\n![[Diagram.canvas#".into())],
+        );
+        frame(&mut app, vec![]);
+        assert_eq!(app.link.results.len(), 2);
+        frame(&mut app, vec![enter]);
+        assert_eq!(
+            app.buffer,
+            "![[Diagram.canvas#Logic gates]]\n![[Diagram.canvas#Logic gates]]"
+        );
         app.dirty = false;
         let _ = fs::remove_dir_all(&dir);
     }
