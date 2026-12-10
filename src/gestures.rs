@@ -77,6 +77,9 @@ mod wayland {
                 last: 1.0,
             };
             while queue.blocking_dispatch(&mut state).is_ok() {}
+            // the app is closing: winit may have freed the display, so destroying our
+            // objects on it would crash. The process ends anyway.
+            std::mem::forget((state, queue, conn, globals, qh, _seat));
         });
     }
 
