@@ -29,10 +29,19 @@ pub(crate) enum Tool {
     Trapezoid,
     Stack,
     Operator,
+    // logic gates, inputs on the left (see `gate`)
+    Buffer,
+    Not,
+    And,
+    Nand,
+    Or,
+    Nor,
+    Xor,
+    Xnor,
 }
 
 /// The "Shapes" menu: a heading, then its shapes and their names.
-const SHAPES: [(&str, &[(Tool, &str)]); 2] = [
+const SHAPES: [(&str, &[(Tool, &str)]); 3] = [
     (
         "Flowchart",
         &[
@@ -50,6 +59,19 @@ const SHAPES: [(&str, &[(Tool, &str)]); 2] = [
             (Tool::Stack, "Feature maps"),
             (Tool::Trapezoid, "Encoder / decoder"),
             (Tool::Operator, "Add / combine (⊕)"),
+        ],
+    ),
+    (
+        "Logic gates",
+        &[
+            (Tool::Buffer, "Buffer"),
+            (Tool::Not, "NOT"),
+            (Tool::And, "AND"),
+            (Tool::Nand, "NAND"),
+            (Tool::Or, "OR"),
+            (Tool::Nor, "NOR"),
+            (Tool::Xor, "XOR"),
+            (Tool::Xnor, "XNOR"),
         ],
     ),
 ];
@@ -98,6 +120,14 @@ impl Tool {
             Tool::Trapezoid => "trapezoid",
             Tool::Stack => "stack",
             Tool::Operator => "operator",
+            Tool::Buffer => "buffer",
+            Tool::Not => "not",
+            Tool::And => "and",
+            Tool::Nand => "nand",
+            Tool::Or => "or",
+            Tool::Nor => "nor",
+            Tool::Xor => "xor",
+            Tool::Xnor => "xnor",
         }
     }
 }
@@ -362,8 +392,93 @@ fn outline(kind: Tool, r: Rect) -> Vec<Vec<Pos2>> {
                 vec![pos2(c.x, t), pos2(c.x, b)],
             ]
         }
-        _ => vec![],
+        gate => gates(gate, r),
     }
+}
+
+/// Points on the quadratic Bézier curve from `a` to `b` pulled towards `c`.
+fn quad(a: Pos2, c: Pos2, b: Pos2) -> impl Iterator<Item = Pos2> {
+    (0..=16).map(move |i| {
+        let (s, u) = (i as f32 / 16.0, 1.0 - i as f32 / 16.0);
+        (a.to_vec2() * u * u + c.to_vec2() * 2.0 * u * s + b.to_vec2() * s * s).to_pos2()
+    })
+}
+
+/// A logic gate filling `r` (US symbols): input wires on the left, the output on the right.
+fn gates(kind: Tool, r: Rect) -> Vec<Vec<Pos2>> {
+    use std::f32::consts::{FRAC_PI_2 as QUARTER, TAU};
+    use std::iter::once;
+    let (l, t, rt, b, cy, h) = (
+        r.left(),
+        r.top(),
+        r.right(),
+        r.bottom(),
+        r.center().y,
+        r.height(),
+    );
+    let wire = r.width() * 0.15;
+    let (bl, br) = (l + wire, rt - wire);
+    let bubble = matches!(kind, Tool::Not | Tool::Nand | Tool::Nor | Tool::Xnor);
+    let rr = if bubble {
+        (r.width().min(h) * 0.07).min(wire)
+    } else {
+        0.0
+    };
+    let end = br - 2.0 * rr; // the body's tip, the bubble after it
+    let (or, xor) = (
+        matches!(kind, Tool::Or | Tool::Nor | Tool::Xor | Tool::Xnor),
+        matches!(kind, Tool::Xor | Tool::Xnor),
+    );
+    let back = if xor { bl + (end - bl) * 0.12 } else { bl };
+    let d = (end - back) * 0.2; // how far an OR's back bows in
+    let bow = |x: f32, from: f32| arc(pos2(x, cy), Vec2::new(d, h / 2.0), from, -from);
+    let mut out = vec![match kind {
+        Tool::Buffer | Tool::Not => vec![pos2(bl, t), pos2(end, cy), pos2(bl, b), pos2(bl, t)],
+        Tool::And | Tool::Nand => {
+            let mx = (bl + end) / 2.0;
+            let front = arc(
+                pos2(mx, cy),
+                Vec2::new(end - mx, h / 2.0),
+                -QUARTER,
+                QUARTER,
+            );
+            once(pos2(bl, b))
+                .chain(once(pos2(bl, t)))
+                .chain(front)
+                .chain(once(pos2(bl, b)))
+                .collect()
+        }
+        _ => {
+            let c = back + (end - back) * 0.6;
+            quad(pos2(back, t), pos2(c, t), pos2(end, cy))
+                .chain(quad(pos2(end, cy), pos2(c, b), pos2(back, b)))
+                .chain(bow(back, QUARTER))
+                .collect()
+        }
+    }];
+    if xor {
+        out.push(bow(bl, -QUARTER).collect());
+    }
+    if bubble {
+        out.push(arc(pos2(end + rr, cy), Vec2::splat(rr), 0.0, TAU).collect());
+    }
+    out.push(vec![pos2(br, cy), pos2(rt, cy)]);
+    let ins: &[f32] = if matches!(kind, Tool::Buffer | Tool::Not) {
+        &[0.5]
+    } else {
+        &[0.3, 0.7]
+    };
+    for f in ins {
+        let y = t + h * f;
+        // OR wires end on the bowed back
+        let x = if or {
+            bl + d * (1.0 - ((y - cy) / (h / 2.0)).powi(2)).sqrt()
+        } else {
+            bl
+        };
+        out.push(vec![pos2(l, y), pos2(x, y)]);
+    }
+    out
 }
 
 /// Distance from `p` to the segment `a`–`b`.
