@@ -252,6 +252,7 @@ impl Notefy {
     pub(crate) fn new(cc: &eframe::CreationContext<'_>, vault: PathBuf) -> Self {
         install_fonts(&cc.egui_ctx);
         apply_theme(&cc.egui_ctx);
+        crate::gestures::start(cc);
         let mut app = Self::with_vault(vault);
         app.index_at = Some(Instant::now() + INDEX_DELAY);
         app.start_cloud(&cc.egui_ctx);

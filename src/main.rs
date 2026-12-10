@@ -8,6 +8,7 @@ mod app;
 mod browser;
 mod cloud;
 mod config;
+mod gestures;
 mod live;
 mod math;
 mod math_ref;

@@ -1,5 +1,5 @@
 //! Pane to the right of the note: a tab per PDF or website (`web_pane.rs`). PDFs: pages
-//! below each other, zoom (Ctrl+scroll), right-drag moves them, left-drag selects text to copy.
+//! below each other, zoom (Ctrl+scroll, pinch), right-drag moves them, left-drag selects text to copy.
 
 use super::web_pane::WebPane;
 use super::widgets::{ICON_BTN, TabClick, icon_button, icon_button_at, move_tab, tabs, truncated};
@@ -157,6 +157,8 @@ impl Notefy {
 
     pub(crate) fn pdf_pane(&mut self, ui: &mut egui::Ui) {
         self.browser_events(ui.ctx());
+        // taken every frame, so a pinch over the note doesn't zoom a PDF opened later
+        let pinch = crate::gestures::take_pinch();
         let room = ui.available_width();
         // too narrow for both (sidebar open in a small window): back when there is room
         let show = room >= 360.0 && !self.pdfs.is_empty() && !self.pdf_hidden;
@@ -202,7 +204,7 @@ impl Notefy {
                     });
                 let shown = self.pdfs.get_mut(self.pdf_at);
                 match shown.or(self.pdf_leaving.as_mut()) {
-                    Some(Pane::Pdf(d)) => d.show(ui, p),
+                    Some(Pane::Pdf(d)) => d.show(ui, p, pinch),
                     Some(Pane::Web(w)) => w.show(ui, p),
                     None => {}
                 }
@@ -381,8 +383,8 @@ impl PdfPane {
         }
     }
 
-    /// Draw the bar and the pages.
-    fn show(&mut self, ui: &mut egui::Ui, p: &Palette) {
+    /// Draw the bar and the pages. `pinch`: the touchpad's zoom this frame (`gestures`).
+    fn show(&mut self, ui: &mut egui::Ui, p: &Palette, pinch: f32) {
         self.events(ui.ctx());
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         ui.spacing_mut().scroll.fade.strength = 0.0; // looks like dirt on white pages
@@ -408,8 +410,14 @@ impl PdfPane {
             }
         };
         let view = ui.available_rect_before_wrap();
-        if ui.rect_contains_pointer(view) {
-            self.zoom = (self.zoom * ui.input(|i| i.zoom_delta())).clamp(0.25, 8.0);
+        // the point that stays put on a zoom: under the fingers / pointer, else the middle
+        let mut anchor = view.size() / 2.0;
+        if let Some(pos) = ui.ctx().pointer_hover_pos().filter(|p| view.contains(*p)) {
+            let k = ui.input(|i| i.zoom_delta()) * pinch;
+            if k != 1.0 {
+                self.zoom = (self.zoom * k).clamp(0.25, 8.0);
+                anchor = ui.input(|i| i.multi_touch()).map_or(pos, |t| t.center_pos) - view.min;
+            }
         }
         self.keys(ui, view);
         let widest = sizes.iter().fold(1.0_f32, |w, s| w.max(s.x));
@@ -420,14 +428,13 @@ impl PdfPane {
 
         let mut area = egui::ScrollArea::both().auto_shrink(false);
         if self.fresh || self.scale != scale {
-            // zoomed, resized or another PDF: keep the middle of the view where it was
-            let half = view.size() / 2.0;
+            // zoomed, resized or another PDF: keep the anchor where it was
             let k = if self.scale > 0.0 {
                 scale / self.scale
             } else {
                 1.0
             };
-            let to = (self.offset + half) * k - half;
+            let to = (self.offset + anchor) * k - anchor;
             area = area.scroll_offset(to.max(Vec2::ZERO));
         }
         self.scale = scale;

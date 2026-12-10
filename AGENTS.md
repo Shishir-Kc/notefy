@@ -48,6 +48,7 @@ cargo clippy           # keep it warning-free (two old `manual_strip` ones in li
 | `src/references.rs` | Links that follow what they lead to: resolved before a rename, rewritten so they lead there again, checked by resolving. No UI. |
 | `src/cloud.rs` | Worker thread talking to `backend/`: uploads on save/rename/move/delete, pulls web edits on open, share-link API. Off until `redeem` swaps an invitation code for `~/.config/notefy/cloud` (token + API addresses, 0600). No UI. |
 | `src/browser.rs` | Runs the installed Chromium headless (DevTools protocol over a pipe) for `web_pane.rs`; Linux only, `None` elsewhere. No UI. |
+| `src/gestures.rs` | Touchpad pinch on Wayland (winit only passes it on macOS): a thread on the app's own Wayland connection (pointer-gestures protocol); `take_pinch` feeds the PDF pane's zoom. No UI. |
 | `src/pdf.rs` | Opens a PDF, draws its pages and reads their text (hayro) on a worker thread. No UI. |
 | `src/app/updates.rs` | Update card in the corner of the note: now / later, then the progress; the end is told there or by the desktop. |
 | `src/update.rs` | Auto-update (installed copies only): finds and downloads a newer release, runs the bundled install script on it. The tag must match the version in `Cargo.toml`. No UI. |
