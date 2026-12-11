@@ -10,6 +10,7 @@ mod cloud;
 mod code;
 mod config;
 mod gestures;
+mod keybinds;
 mod live;
 mod math;
 mod math_ref;

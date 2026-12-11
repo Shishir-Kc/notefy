@@ -160,6 +160,8 @@ pub(crate) struct Notefy {
     cloud: Option<Cloud>,
     /// Help (`Some` = open), showing this page.
     help: Option<usize>,
+    /// The user's shortcut for each action.
+    keybinds: crate::keybinds::Keybinds,
     /// "Insert math expression" popup (`Some` = open).
     math_picker: Option<help::MathPicker>,
     /// Invitation code dialog (`Some` = open).
@@ -355,6 +357,7 @@ impl Notefy {
             status_at: Instant::now(),
             cloud: None,
             help: None,
+            keybinds: crate::keybinds::Keybinds::load(),
             math_picker: None,
             invite: None,
             downloads: None,
@@ -964,30 +967,12 @@ impl Notefy {
         &DARK
     }
 
-    /// Global keyboard shortcuts (consumed before any widget sees them).
-    /// Also list them in Help (`help::SHORTCUTS`) and the README.
+    /// Global keyboard shortcuts (consumed before any widget sees them), most of them the
+    /// user's keybinds (`crate::keybinds`, changed in Help). Also list them in the README.
     fn shortcuts(&mut self, ctx: &egui::Context) {
         use egui::Modifiers as M;
-        let ctrl_shift = M::COMMAND | M::SHIFT;
-        let k = ctx.input_mut(|i| {
-            [
-                i.consume_key(M::COMMAND, Key::S),
-                i.consume_key(M::COMMAND, Key::N),
-                i.consume_key(M::COMMAND, Key::Space),
-                i.consume_key(M::COMMAND, Key::T),
-                i.consume_key(M::COMMAND, Key::W),
-                i.consume_key(M::ALT, Key::ArrowLeft),
-                i.consume_key(M::ALT, Key::ArrowRight),
-                i.consume_key(ctrl_shift, Key::Tab),
-                i.consume_key(M::COMMAND, Key::Tab),
-                i.consume_key(M::COMMAND, Key::Backslash),
-                i.consume_key(M::COMMAND, Key::E),
-                i.consume_key(M::COMMAND, Key::F),
-                i.consume_key(M::ALT, Key::Space),
-                i.consume_key(M::COMMAND, Key::O),
-                i.consume_key(M::COMMAND, Key::P),
-            ]
-        });
+        let in_note = ctx.memory(|m| m.has_focus(editor::editor_id())) && !self.reading();
+        let k = ctx.input_mut(|i| self.keybinds.pressed(i, in_note));
         let [
             save,
             new,
@@ -1004,6 +989,8 @@ impl Notefy {
             find_alt,
             open_folder,
             pdfs,
+            web_link,
+            math,
         ] = k;
         if pdfs {
             self.toggle_pdfs();
@@ -1032,24 +1019,17 @@ impl Notefy {
             Some(n) => self.switch_tab(n),
             None => {}
         }
-        // elsewhere Ctrl+K keeps its text box meaning
-        if ctx.memory(|m| m.has_focus(editor::editor_id()))
-            && !self.reading()
-            && ctx.input_mut(|i| i.consume_key(M::COMMAND, Key::K))
-        {
+        if web_link {
             self.open_web_link(ctx);
         }
-        // same focus rule as Ctrl+K: the expression is inserted at the cursor
-        if ctx.memory(|m| m.has_focus(editor::editor_id()))
-            && !self.reading()
-            && ctx.input_mut(|i| i.consume_key(M::COMMAND, Key::M))
-        {
+        // inserted at the cursor
+        if math {
             self.math_picker = Some(Default::default());
         }
         if open_folder {
             self.pick_vault(ctx);
         }
-        if find_alt {
+        if find_alt && self.keybinds.keys[12].logical_key == Key::Space {
             // Alt+Space also arrives as a typed space
             ctx.input_mut(|i| {
                 i.events
@@ -1141,7 +1121,8 @@ impl eframe::App for Notefy {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let p = self.pal();
-        if self.guide.is_none() {
+        // while a keybind is recorded its keys are the new keybind, not an action
+        if self.guide.is_none() && self.keybinds.recording.is_none() {
             self.shortcuts(&ctx);
         }
         self.cloud_events(&ctx);

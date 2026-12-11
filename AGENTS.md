@@ -58,6 +58,7 @@ cargo clippy           # keep it warning-free (two old `manual_strip` ones in li
 | `src/theme.rs` | Palette (`DARK`: `bg` page, `panel` sidebar/tab strip, `surface` hover), egui style, bundled fonts, `icon::*` (Codicons from the Nerd Font). |
 | `backend/` | Cloudflare Worker (TypeScript): invitation codes and per-user tokens in D1, hashes only (`auth.ts`); vault files in Backblaze B2 at `<user>/<vault>/<path>` (`b2.ts`), B2 keys never leave the Worker, share links in KV + the public viewer, server-rendered with no scripts (`share.ts`); downloads and reviews (D1), only with a token (`download.ts`); routes in the `index.ts` header. `npm test`, `npm run check`, `npm run deploy`, `notefy-invite` = `npm run invite` (make codes). |
 | `.github/workflows/release.yml`, `assets/install.*` | A pushed tag `v*` builds Linux + Windows and publishes a GitHub release; the install scripts (served by the Worker) download the latest one. |
+| `src/keybinds.rs` | The user's keybinds: `ACTIONS` (name, label, default keys), loaded from / saved to `~/.config/notefy/keybinds`, matched exactly (`consume`). Edited on Help's shortcuts page (`help.rs`), used by `Notefy::shortcuts`. A new global shortcut goes in `ACTIONS`. No UI. |
 | `src/config.rs` | Tiny files in `$XDG_CONFIG_HOME/notefy/` (vault path, recent searches, bookmarks, flags). |
 
 UI submodules each add `impl Notefy { ... }` blocks, so all state is `self.<field>`.
