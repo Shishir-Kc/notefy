@@ -33,6 +33,8 @@ pub(crate) struct WebPane {
     touched: bool,
     /// Ours, so it may be no web address.
     trusted: bool,
+    /// Opened for web search: may follow links to other pages.
+    free: bool,
     /// The browser ended.
     gone: bool,
     /// The size it was told, and whether it was told to send pictures.
@@ -67,7 +69,19 @@ fn same_page(a: &str, b: &str) -> bool {
 impl Notefy {
     /// Show a website in the pane, or in the desktop's browser if none can be shown here.
     pub(crate) fn open_web(&mut self, ctx: &egui::Context, url: &str) {
-        let open = |p: &Pane| matches!(p, Pane::Web(w) if !w.gone && same_page(&w.link, url));
+        self.open_web_pane(ctx, url, false);
+    }
+
+    /// Search `query` in the built-in browser pane (or desktop's browser if none can be shown here).
+    pub(crate) fn open_web_search(&mut self, ctx: &egui::Context, query: &str) {
+        let Some(url) = live::search_url(query) else {
+            return;
+        };
+        self.open_web_pane(ctx, &url, true);
+    }
+
+    fn open_web_pane(&mut self, ctx: &egui::Context, url: &str, free: bool) {
+        let open = |p: &Pane| matches!(p, Pane::Web(w) if !w.gone && w.free == free && same_page(if free { &w.url } else { &w.link }, url));
         if let Some(i) = self.pdfs.iter().position(open) {
             self.switch_pdf(i);
             return;
@@ -77,7 +91,8 @@ impl Notefy {
             ctx.open_url(egui::OpenUrl::new_tab(url));
             return;
         };
-        let pane = WebPane::new(b.remote.clone(), b.open_page(), url);
+        let mut pane = WebPane::new(b.remote.clone(), b.open_page(), url);
+        pane.free = free;
         self.pdfs.push(Pane::Web(pane));
         self.switch_pdf(self.pdfs.len() - 1);
     }
@@ -214,6 +229,7 @@ impl WebPane {
             home: url.into(),
             touched: false,
             trusted: false,
+            free: false,
             gone: false,
             size: Vec2::ZERO,
             casting: false,
@@ -304,7 +320,8 @@ impl WebPane {
 
     /// It wants to load `url`: may it?
     fn going(&mut self, request: &str, url: &str, redirect: bool) -> bool {
-        let ok = live::is_web_link(url) && (redirect || !self.touched || self.stays(url));
+        let ok =
+            live::is_web_link(url) && (self.free || redirect || !self.touched || self.stays(url));
         if ok {
             self.home = url.into();
         }
@@ -323,7 +340,7 @@ impl WebPane {
         if url.starts_with("chrome-error:") {
             return true;
         }
-        if !self.touched || self.stays(url) {
+        if self.free || !self.touched || self.stays(url) {
             if live::is_web_link(url) {
                 self.home = url.into();
             }
@@ -408,8 +425,14 @@ impl WebPane {
         }
     }
 
-    /// Reload and the address, which can't be changed.
+    /// Back (for searches), reload, and the address, which can't be changed.
     fn bar(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        if self.free && icon_button(ui, icon::BACK, "Back", false).clicked() {
+            self.tell(
+                "Runtime.evaluate",
+                json!({ "expression": "history.back()" }),
+            );
+        }
         if icon_button(ui, icon::REFRESH, "Reload (F5)", false).clicked() {
             self.tell("Page.reload", json!({}));
         }
@@ -640,6 +663,21 @@ mod tests {
         assert!(key_event(Key::A, true, M::NONE).is_none()); // comes as text
         let up = key_event(Key::Enter, false, M::NONE).unwrap();
         assert!(up["type"] == "keyUp" && up["text"].is_null());
+    }
+
+    #[test]
+    fn search_tabs_allow_following_results() {
+        let mut locked = WebPane::offline("https://duckduckgo.com/?q=rust");
+        locked.touched = true;
+        assert!(!locked.going("r1", "https://rust-lang.org/", false));
+        assert!(!locked.at("https://rust-lang.org/"));
+
+        let mut search = WebPane::offline("https://duckduckgo.com/?q=rust");
+        search.free = true;
+        search.touched = true;
+        assert!(search.going("r2", "https://rust-lang.org/", false));
+        assert!(search.at("https://rust-lang.org/"));
+        assert!(!search.going("r3", "file:///etc/passwd", false));
     }
 
     /// With a real browser: `cargo test -- --ignored website`.

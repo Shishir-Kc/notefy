@@ -2823,7 +2823,7 @@ dependencies = [
 
 [[package]]
 name = "notefy"
-version = "0.6.1"
+version = "0.8.1"
 dependencies = [
  "base64 0.22.1",
  "eframe",
@@ -2833,9 +2833,13 @@ dependencies = [
  "ratex-parser",
  "ratex-render",
  "ratex-types",
+ "raw-window-handle",
  "rfd",
  "serde_json",
  "ureq",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
  "zune-jpeg",
 ]
 

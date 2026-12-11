@@ -25,7 +25,8 @@ cargo clippy           # keep it warning-free (two old `manual_strip` ones in li
 | `src/app/header.rs` | Tab strip (a note dropped on + opens in a new tab); nav bar (back/forward, breadcrumb, reading-mode and bookmark toggles, ⋯ menu with Insert image/table and Delete). |
 | `src/app/sidebar.rs` | View switcher (files/search/bookmarks), tree toolbar, file tree with drag-and-drop, bookmarks list, vault switcher with the version. |
 | `src/app/graph.rs` | Graph view of `[[links]]` and linked PDFs (force layout, pan/zoom, click to open), in a tab of its own. |
-| `src/app/canvas.rs` | Canvas tab: a `.canvas` file (JSON) of pen strokes, lines, arrows, boxes, ellipses, text; select/move, Delete, Ctrl+Z, pan/zoom. Saved on every change. Never in the file tree: listed and made (in `<vault>/Canvas/`) by the sidebar's Canvas section (`SideView::Canvas`), opened by `[[Name.canvas]]` (`vault::find_canvas`) in a tab of its own (`View::Canvas`, path = the file). |
+| `src/app/canvas.rs` | Canvas tab: a `.canvas` file (JSON) of pen strokes, lines, arrows, boxes, ellipses, text; select/move, Delete, Ctrl+Z, pan/zoom. Saved on every change. Never in the file tree: listed and made (in `<vault>/Canvas/`) by the sidebar's Canvas section (`SideView::Canvas`), opened by `[[Name.canvas]]` (`vault::find_canvas`) in a tab of its own (`View::Canvas`, path = the file). Spaces (S): named dashed frames; `![[Name.canvas#Space]]` alone on a line draws that space in the note (`live::canvas_embed` leaves the row, `draw_embeds` paints it, a click opens the canvas fitted to it). |
+| `src/app/code.rs` | Code blocks in notes, drawn as editor panels (background in a shape slot reserved under the text, header = opening fence, line numbers in `live::CODE_GUTTER`): ▶ Run / ⤢ Open on runnable ones, its output painted in the room `live::layout` leaves on the closing fence's row (`code_gaps`; none while that line is edited). The code tab (`View::Code`, path = the file): line numbers, Python colors, Tab/Shift+Tab, Ctrl+/, auto-indent, Ctrl+Enter runs, output panel; saving puts the code back into the note it was opened from (`code_note`). |
 | `src/app/todo.rs` | TO-DO board (three columns, Ctrl+V adds, drag moves), in a tab of its own. |
 | `src/app/references.rs` | "Update references?" popup after a rename or move (the answer can be remembered: `update_references`). |
 | `src/app/share.rs` | Share dialog (note or whole vault, link or access code, read-only on the web; "Allow editing" = downloaders may send reviews, checked by the Worker) and applying cloud events, incl. edits (reviews, web edits from older versions; taken if our copy is unchanged, else saved as `<name> (web edit).md`). |
@@ -48,6 +49,8 @@ cargo clippy           # keep it warning-free (two old `manual_strip` ones in li
 | `src/references.rs` | Links that follow what they lead to: resolved before a rename, rewritten so they lead there again, checked by resolving. No UI. |
 | `src/cloud.rs` | Worker thread talking to `backend/`: uploads on save/rename/move/delete, pulls web edits on open, share-link API. Off until `redeem` swaps an invitation code for `~/.config/notefy/cloud` (token + API addresses, 0600). No UI. |
 | `src/browser.rs` | Runs the installed Chromium headless (DevTools protocol over a pipe) for `web_pane.rs`; Linux only, `None` elsewhere. No UI. |
+| `src/gestures.rs` | Touchpad pinch on Wayland (winit only passes it on macOS): a listener on winit's own Wayland connection (pointer-gestures protocol), dispatched on the UI thread by `take_pinch`, which feeds the PDF pane's zoom. Never a second thread reading that connection (it crashed the app). No UI. |
+| `src/code.rs` | Code blocks as files: `<vault>/codes/<language>/<name>` (name after the language in the fence, else `<note> <k>.py`; untrusted, so a bare file name), written on save (`store`), edits put back (`put_back`); running Python on threads (`run`), what is typed in its terminal to its `input()` (`Run::send`), output shown like a terminal (`push_output`: \r, \r\n, colors dropped); common indent stripped (`dedent`); the code tab's indent/comment/new-line edits. Python only for now (`lang`). No UI. |
 | `src/pdf.rs` | Opens a PDF, draws its pages and reads their text (hayro) on a worker thread. No UI. |
 | `src/app/updates.rs` | Update card in the corner of the note: now / later, then the progress; the end is told there or by the desktop. |
 | `src/update.rs` | Auto-update (installed copies only): finds and downloads a newer release, runs the bundled install script on it. The tag must match the version in `Cargo.toml`. No UI. |
@@ -55,6 +58,7 @@ cargo clippy           # keep it warning-free (two old `manual_strip` ones in li
 | `src/theme.rs` | Palette (`DARK`: `bg` page, `panel` sidebar/tab strip, `surface` hover), egui style, bundled fonts, `icon::*` (Codicons from the Nerd Font). |
 | `backend/` | Cloudflare Worker (TypeScript): invitation codes and per-user tokens in D1, hashes only (`auth.ts`); vault files in Backblaze B2 at `<user>/<vault>/<path>` (`b2.ts`), B2 keys never leave the Worker, share links in KV + the public viewer, server-rendered with no scripts (`share.ts`); downloads and reviews (D1), only with a token (`download.ts`); routes in the `index.ts` header. `npm test`, `npm run check`, `npm run deploy`, `notefy-invite` = `npm run invite` (make codes). |
 | `.github/workflows/release.yml`, `assets/install.*` | A pushed tag `v*` builds Linux + Windows and publishes a GitHub release; the install scripts (served by the Worker) download the latest one. |
+| `src/keybinds.rs` | The user's keybinds: `ACTIONS` (name, label, default keys), loaded from / saved to `~/.config/notefy/keybinds`, matched exactly (`consume`). Edited on Help's shortcuts page (`help.rs`), used by `Notefy::shortcuts`. A new global shortcut goes in `ACTIONS`. No UI. |
 | `src/config.rs` | Tiny files in `$XDG_CONFIG_HOME/notefy/` (vault path, recent searches, bookmarks, flags). |
 
 UI submodules each add `impl Notefy { ... }` blocks, so all state is `self.<field>`.
@@ -93,6 +97,7 @@ Keep that pattern: new UI piece → new file in `src/app/`, methods on `Notefy`.
 - Never overwrite a user's file on move/rename (`move_path` refuses; keep it that way), nor when a
   link creates a note (`create_note`) or a PDF is added (`add_source`). Link targets are untrusted:
   `vault::inside` keeps new notes in the vault.
+- **Code fences** are ``` or ~~~ (`live::is_fence`): anything that skips code blocks must use it.
 - **Missing notes:** `[[Name]]` and `[text](Name.md)` create next to the linking note;
   `[[Folder/Name]]` starts at the vault, because that is how `find_note` looks it up.
 - **PDFs** are in `pdfs` (shown: `pdf_at`), never in the tree or `notes`. Change them through

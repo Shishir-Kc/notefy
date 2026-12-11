@@ -30,6 +30,8 @@ pub struct Theme {
     /// The tasks `{name}` can mean, and their colors by status.
     pub tasks: Rc<[Task]>,
     pub task_colors: [Color32; 3],
+    /// Room (points) to leave under code block `n` (`CodeBlock::n`) for its output.
+    pub code_out: Rc<std::collections::HashMap<usize, f32>>,
 }
 
 impl Theme {
@@ -48,11 +50,11 @@ pub fn in_math(src: &str, at: usize) -> bool {
         if start < block_end {
             continue;
         }
-        let body = line.trim_start();
-        if body.starts_with("```") {
+        if is_fence(line) {
             in_code = !in_code;
             continue;
         }
+        let body = line.trim_start();
         if in_code {
             continue;
         }
@@ -176,6 +178,225 @@ pub fn formulas(job: &LayoutJob, th: &Theme) -> Vec<Placed> {
     out
 }
 
+/// Height of a canvas space drawn in a note, in font sizes.
+/// shortcut: fixed, the drawing is fitted inside; size it from the space's shape if that looks empty.
+pub const EMBED_H: f32 = 18.0;
+
+/// The canvas space a line draws: `![[Name.canvas#Space]]` alone on it (gives `Name.canvas#Space`).
+pub fn canvas_embed(line: &str) -> Option<&str> {
+    let t = line.trim().strip_prefix("![[")?.strip_suffix("]]")?;
+    let (file, space) = t.split_once('#')?;
+    let ok = !t.contains("]]") && !space.trim().is_empty();
+    (ok && file.to_ascii_lowercase().ends_with(".canvas")).then_some(t)
+}
+
+/// Canvas spaces drawn in `src`, outside code blocks: (line index, its first char, target).
+pub fn canvas_embeds(src: &str) -> Vec<(usize, usize, &str)> {
+    let (mut out, mut in_code, mut chars) = (vec![], false, 0);
+    for (idx, line) in src.split_inclusive('\n').enumerate() {
+        if is_fence(line) {
+            in_code = !in_code;
+        } else if !in_code && let Some(t) = canvas_embed(line) {
+            out.push((idx, chars, t));
+        }
+        chars += line.chars().count();
+    }
+    out
+}
+
+/// Does the line open or close a fenced code block (``` or ~~~)?
+pub fn is_fence(line: &str) -> bool {
+    let t = line.trim_start();
+    t.starts_with("```") || t.starts_with("~~~")
+}
+
+/// A closed fenced code block: `~~~python hello.py`, the code, `~~~`.
+#[derive(Debug, PartialEq)]
+pub struct CodeBlock {
+    /// Its number among the note's code blocks, from 0.
+    pub n: usize,
+    /// First word after the fence, lowercase (`python`).
+    pub lang: String,
+    /// Second word after the fence, if any (`hello.py`).
+    pub name: Option<String>,
+    /// Line indices of the opening and closing fences.
+    pub open: usize,
+    pub close: usize,
+    /// Bytes of the lines between the fences.
+    pub code: Range<usize>,
+}
+
+/// Room left of code lines (and the fence's label) in a note, inside its panel (points).
+pub const CODE_GUTTER: f32 = 18.0;
+/// Height of a code block's header row (its opening fence), in font sizes.
+pub const CODE_HEAD: f32 = 2.2;
+
+/// Language (lowercase) and file name of an opening fence: `~~~python hello.py`, or just
+/// `~~~hello.py` (the language from the extension).
+fn fence_info(line: &str) -> (String, Option<String>) {
+    let info = line.trim().trim_start_matches(['`', '~']);
+    let mut words = info.split_whitespace();
+    let first = words.next().unwrap_or("");
+    match first.rsplit_once('.') {
+        Some((stem, "py")) if !stem.is_empty() => ("python".into(), Some(first.into())),
+        _ => (first.to_lowercase(), words.next().map(str::to_string)),
+    }
+}
+
+/// The note's closed code blocks.
+pub fn code_blocks(src: &str) -> Vec<CodeBlock> {
+    let (mut out, mut open, mut n, mut off) = (vec![], None, 0, 0);
+    for (idx, line) in src.split_inclusive('\n').enumerate() {
+        let start = off;
+        off += line.len();
+        if !is_fence(line) {
+            continue;
+        }
+        match open.take() {
+            None => {
+                let (lang, name) = fence_info(line);
+                open = Some((idx, off, lang, name));
+            }
+            Some((first, code, lang, name)) => {
+                out.push(CodeBlock {
+                    n,
+                    lang,
+                    name,
+                    open: first,
+                    close: idx,
+                    code: code..start,
+                });
+                n += 1;
+            }
+        }
+    }
+    out
+}
+
+/// Kinds of Python token `python_spans` finds (index into `SYNTAX`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Tok {
+    Keyword,
+    Str,
+    Comment,
+    Number,
+    Function,
+    Builtin,
+}
+
+/// Token colors (One Dark, as code blocks on claude.ai look), by `Tok`.
+pub const SYNTAX: [Color32; 6] = [
+    Color32::from_rgb(0xc6, 0x78, 0xdd),
+    Color32::from_rgb(0x98, 0xc3, 0x79),
+    Color32::from_rgb(0x7f, 0x84, 0x8e),
+    Color32::from_rgb(0xd1, 0x9a, 0x66),
+    Color32::from_rgb(0x61, 0xaf, 0xef),
+    Color32::from_rgb(0x61, 0xaf, 0xef),
+];
+
+const PY_KEYWORDS: &[&str] = &[
+    "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue",
+    "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import",
+    "in", "is", "lambda", "match", "nonlocal", "not", "or", "pass", "raise", "return", "try",
+    "while", "with", "yield", "self",
+];
+const PY_BUILTINS: &[&str] = &[
+    "print",
+    "len",
+    "range",
+    "str",
+    "int",
+    "float",
+    "list",
+    "dict",
+    "set",
+    "tuple",
+    "bool",
+    "input",
+    "open",
+    "enumerate",
+    "zip",
+    "map",
+    "filter",
+    "sorted",
+    "sum",
+    "min",
+    "max",
+    "abs",
+    "isinstance",
+    "type",
+    "super",
+    "round",
+    "any",
+    "all",
+    "reversed",
+    "Exception",
+];
+
+/// Colored tokens of one line of Python (byte ranges). One line at a time.
+/// shortcut: a string spanning lines (`"""…`) is only colored on its first line.
+pub fn python_spans(line: &str) -> Vec<(Range<usize>, Tok)> {
+    let (b, mut out, mut i) = (line.as_bytes(), vec![], 0);
+    while i < b.len() {
+        let c = b[i];
+        let start = i;
+        if c == b'#' {
+            out.push((
+                i..line.trim_end_matches(['\n', '\r']).len().max(i),
+                Tok::Comment,
+            ));
+            break;
+        } else if c == b'"' || c == b'\'' {
+            let triple = line[i..].starts_with(if c == b'"' { "\"\"\"" } else { "\'\'\'" });
+            let q = if triple { 3 } else { 1 };
+            i += q;
+            while i < b.len() && b[i] != b'\n' {
+                if b[i] == b'\\' {
+                    i += 2;
+                } else if b[i] == c && (!triple || line[i..].starts_with(&line[start..start + 3])) {
+                    i += q;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            out.push((start..i.min(b.len()), Tok::Str));
+        } else if c.is_ascii_digit() {
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'.' || b[i] == b'_') {
+                i += 1;
+            }
+            out.push((start..i, Tok::Number));
+        } else if c.is_ascii_alphabetic() || c == b'_' {
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                i += 1;
+            }
+            let w = &line[start..i];
+            let after_def = out.last().is_some_and(|(r, _): &(Range<usize>, Tok)| {
+                matches!(&line[r.clone()], "def" | "class")
+            });
+            let call = line[i..].starts_with('(');
+            let tok = if PY_KEYWORDS.contains(&w) {
+                Some(Tok::Keyword)
+            } else if after_def {
+                Some(Tok::Function)
+            } else if PY_BUILTINS.contains(&w) {
+                Some(Tok::Builtin)
+            } else if call {
+                Some(Tok::Function)
+            } else {
+                None
+            };
+            if let Some(t) = tok {
+                out.push((start..i, t));
+            }
+        } else {
+            // a non-ASCII char: step over all its bytes
+            i += line[i..].chars().next().map_or(1, char::len_utf8);
+        }
+    }
+    out
+}
+
 /// Width of the painted task checkbox gap, in font sizes.
 pub const TASK_W: f32 = 1.4;
 
@@ -185,7 +406,7 @@ pub fn tasks(src: &str) -> Vec<(usize, usize, bool)> {
     let (mut out, mut in_code, mut chars) = (vec![], false, 0);
     for (idx, line) in src.split_inclusive('\n').enumerate() {
         let body = line.trim_start();
-        if body.starts_with("```") {
+        if is_fence(line) {
             in_code = !in_code;
         } else if !in_code
             && let Some(k) = ["- [ ] ", "- [x] ", "- [X] "]
@@ -334,6 +555,8 @@ pub fn layout(
         ..Default::default()
     };
     let mut in_code = false;
+    // the code block we are in: its number and language
+    let (mut block_n, mut lang) = (0, String::new());
     let tables = tables(src, th.char_w);
     let hidden = TextFormat {
         font_id: FontId::proportional(0.5),
@@ -440,6 +663,19 @@ pub fn layout(
             continue;
         }
 
+        // a canvas space: the line hidden, as tall as the drawing `editor` paints there
+        if !in_code
+            && !reveal.as_ref().is_some_and(|r| r.contains(&idx))
+            && canvas_embed(line).is_some()
+        {
+            let tall = TextFormat {
+                line_height: Some(th.size * EMBED_H),
+                ..hidden.clone()
+            };
+            job.append(raw, 0.0, tall);
+            continue;
+        }
+
         let mut w = Writer {
             job: &mut job,
             th,
@@ -448,41 +684,68 @@ pub fn layout(
             cursor: cursor.clone(),
         };
 
-        // fenced code blocks
-        if line.trim_start().starts_with("```") {
+        // fenced code blocks, drawn as an editor panel by `editor` (no text backgrounds): the
+        // opening fence is its header, code lines start after a gutter for line numbers
+        if is_fence(line) {
             in_code = !in_code;
-            let f = TextFormat {
-                font_id: FontId::monospace(th.size * 0.85),
+            let mut f = TextFormat {
+                font_id: FontId::monospace(th.size * 0.8),
                 color: th.muted,
-                background: th.code_bg,
+                line_height: Some(th.size * CODE_HEAD),
                 ..base.clone()
             };
-            if w.show {
-                w.push(line, f.clone());
+            if in_code {
+                lang = fence_info(line).0;
             } else {
-                // hide the backticks, keep the language as a small label
-                let ticks = line.len() - line.trim_start().len() + 3;
-                w.push(
-                    &line[..ticks],
-                    TextFormat {
-                        color: Color32::TRANSPARENT,
-                        font_id: FontId::proportional(0.5),
-                        ..f.clone()
-                    },
-                );
-                w.push(&line[ticks..], f.clone());
+                f.line_height = Some(th.size * 1.6);
+                // the closing fence: its row taller by the output painted there. Not while
+                // the line is edited, else its text would sit in the middle of the output.
+                if let Some(h) = th.code_out.get(&block_n).filter(|_| !w.show) {
+                    f.line_height = Some(th.size * 1.6 + h);
+                }
+                block_n += 1;
             }
+            let ticks = line.len() - line.trim_start().len() + 3;
+            let (marks, label) = line.split_at(ticks.min(line.len()));
+            let marks_f = if w.show {
+                f.clone()
+            } else {
+                TextFormat {
+                    color: Color32::TRANSPARENT,
+                    font_id: FontId::proportional(0.5),
+                    ..f.clone()
+                }
+            };
+            w.job.append(marks, CODE_GUTTER, marks_f);
+            w.push(label, f.clone());
             w.push(nl, f);
             continue;
         }
         if in_code {
             let f = TextFormat {
-                font_id: FontId::monospace(th.size * 0.95),
-                background: th.code_bg,
+                font_id: FontId::monospace(th.size * 0.9),
                 ..base.clone()
             };
-            w.push(line, f.clone());
-            w.push(nl, f);
+            let mut parts: Vec<(&str, TextFormat)> = vec![];
+            let mut at = 0;
+            if lang == "python" || lang == "py" {
+                for (r, tok) in python_spans(line) {
+                    parts.push((&line[at..r.start], f.clone()));
+                    let colored = TextFormat {
+                        color: SYNTAX[tok as usize],
+                        ..f.clone()
+                    };
+                    parts.push((&line[r.clone()], colored));
+                    at = r.end;
+                }
+            }
+            parts.push((&line[at..], f.clone()));
+            parts.push((nl, f));
+            // the gutter goes before the line's first text
+            let mut lead = CODE_GUTTER;
+            for (text, fmt) in parts.into_iter().filter(|p| !p.0.is_empty()) {
+                w.job.append(text, std::mem::take(&mut lead), fmt);
+            }
             continue;
         }
 
@@ -976,6 +1239,89 @@ pub fn web_url(input: &str) -> Option<String> {
     Some(format!("{scheme}{url}"))
 }
 
+/// Web search address for `query` (`None` = nothing to search).
+pub fn search_url(query: &str) -> Option<String> {
+    let mut out = String::new();
+    for word in query.split_whitespace() {
+        if !out.is_empty() {
+            out.push('+');
+        }
+        for b in word.bytes() {
+            match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                    out.push(b as char);
+                }
+                _ => out.push_str(&format!("%{b:02X}")),
+            }
+        }
+    }
+    (!out.is_empty()).then(|| format!("https://duckduckgo.com/?q={out}"))
+}
+
+fn bold_inner(s: &str) -> Option<&str> {
+    s.strip_prefix("**")
+        .and_then(|s| s.strip_suffix("**"))
+        .filter(|inner| !inner.is_empty() && !inner.contains("**"))
+}
+
+/// Toggle `**bold**` on `src[from..to]`, returning the byte range to replace and its new text.
+pub fn toggle_bold(src: &str, from: usize, to: usize) -> Option<(Range<usize>, String)> {
+    let sel = src.get(from..to)?;
+    if sel.trim().is_empty() {
+        return None;
+    }
+    if !sel.contains('\n') {
+        let lead = sel.len() - sel.trim_start().len();
+        let trail = sel.len() - sel.trim_end().len();
+        let (a, b) = (from + lead, to - trail);
+        let words = &src[a..b];
+        if let Some(inner) = bold_inner(words) {
+            return Some((a..b, inner.to_string()));
+        }
+        if src[..a].ends_with("**") && src[b..].starts_with("**") {
+            return Some((a - 2..b + 2, words.to_string()));
+        }
+        return Some((a..b, format!("**{words}**")));
+    }
+    fn split(raw: &str) -> (&str, &str, &str) {
+        let nl = if raw.ends_with("\r\n") {
+            "\r\n"
+        } else if raw.ends_with('\n') {
+            "\n"
+        } else {
+            ""
+        };
+        let line = &raw[..raw.len() - nl.len()];
+        let lead = line.len() - line.trim_start().len();
+        let trail = line.len() - line.trim_end().len();
+        let body = &line[lead..line.len().saturating_sub(trail)];
+        (&raw[..lead], body, &raw[raw.len() - trail - nl.len()..])
+    }
+    let all_bold = sel
+        .split_inclusive('\n')
+        .map(split)
+        .filter(|(_, body, _)| !body.is_empty())
+        .all(|(_, body, _)| bold_inner(body).is_some());
+    let mut out = String::with_capacity(sel.len() + 8);
+    for raw in sel.split_inclusive('\n') {
+        let (pre, body, post) = split(raw);
+        out.push_str(pre);
+        if !body.is_empty() {
+            if all_bold && let Some(inner) = bold_inner(body) {
+                out.push_str(inner);
+            } else if !all_bold {
+                out.push_str("**");
+                out.push_str(body);
+                out.push_str("**");
+            } else {
+                out.push_str(body);
+            }
+        }
+        out.push_str(post);
+    }
+    Some((from..to, out))
+}
+
 /// If the cursor (byte `at`) is right after an unclosed `[[query`, return
 /// (byte offset of `[[`, query). Used to show link suggestions.
 pub fn link_query(src: &str, at: usize) -> Option<(usize, &str)> {
@@ -996,10 +1342,7 @@ pub fn task_query(src: &str, at: usize) -> Option<(usize, &str)> {
         .chars()
         .next_back()
         .is_none_or(|c| c.is_whitespace() || c == '(');
-    let fences = before
-        .lines()
-        .filter(|l| l.trim_start().starts_with("```"))
-        .count();
+    let fences = before.lines().filter(|l| is_fence(l)).count();
     let in_code = fences % 2 == 1 || line.matches('`').count() % 2 == 1;
     let ok = word_start && !q.contains('}') && !q.starts_with(' ');
     (ok && !in_code && !in_math(src, at)).then(|| (at - q.len() - 1, q))
@@ -1105,6 +1448,7 @@ mod tests {
                 status: tasks::Status::InProgress,
             }]),
             task_colors: [Color32::RED, Color32::ORANGE, Color32::GREEN],
+            code_out: Rc::new([(0, 40.0)].into()),
         }
     }
 
@@ -1113,11 +1457,91 @@ mod tests {
     fn layout_preserves_text() {
         let src = "# Title\n\nSome **bold**, *it*, `code`, ~~x~~, ==hl== and [[Note|alias]] + [a](http://x).\n\
                    - item\n- [ ] todo\n- [x] done\n1. one\n> quote\n---\n```rust\nlet a_b = 1;\n```\nsnake_case_name **unclosed\nü **ñ** é\n\n| A | Bé |\n|---|:-:|\n| 1 |  |\n| x | y | extra |\n\n\
-                   Inline $x^2$, $é$, \\$5 $\\nope$ **$a_1$**\n$$\n\n\\frac{a}{b}\n$$\n  $$y$$ \n$$z$$ text\n$$ open\n# {büro A} {gone} **{Büro a}** {open";
+                   Inline $x^2$, $é$, \\$5 $\\nope$ **$a_1$**\n$$\n\n\\frac{a}{b}\n$$\n  $$y$$ \n$$z$$ text\n$$ open\n# {büro A} {gone} **{Büro a}** {open\n\
+                   ![[Dé.canvas#Zone ü]]\n~~~python a.py\nprint('é') # ü\n~~~\n";
         for reveal in [None, Some(0..=0), Some(0..=20)] {
             let job = layout(src, reveal, Some(5..5), &th(), 500.0);
             assert_eq!(job.text, src);
         }
+    }
+
+    #[test]
+    fn finds_canvas_embeds() {
+        let src = "![[A.canvas#Logic]]\n  ![[b.CANVAS#x y]] \n```\n![[C.canvas#In code]]\n```\n\
+                   ![[D.canvas]]\n![[E.canvas#]]\n![[F.md#x]]\ntext ![[G.canvas#x]]\n![[é.canvas#é]]";
+        let found: Vec<_> = canvas_embeds(src).into_iter().map(|e| (e.0, e.2)).collect();
+        assert_eq!(
+            found,
+            [
+                (0, "A.canvas#Logic"),
+                (1, "b.CANVAS#x y"),
+                (9, "é.canvas#é")
+            ]
+        );
+        let at = canvas_embeds(src)[2].1;
+        assert_eq!(src.chars().nth(at), Some('!'));
+    }
+
+    #[test]
+    fn finds_code_blocks() {
+        let src = "a\n~~~Python hello.py\nprint(\"é\")\n~~~\n```\n```\n```rust\nopen";
+        let b = code_blocks(src);
+        assert_eq!(b.len(), 2);
+        assert_eq!((b[0].n, b[0].lang.as_str()), (0, "python"));
+        assert_eq!(b[0].name.as_deref(), Some("hello.py"));
+        assert_eq!((b[0].open, b[0].close), (1, 3));
+        assert_eq!(&src[b[0].code.clone()], "print(\"é\")\n");
+        assert_eq!(
+            (b[1].n, &src[b[1].code.clone()], b[1].name.clone()),
+            (1, "", None)
+        );
+        // a file name alone says the language
+        let b = code_blocks("```main.py\nx\n```\n");
+        assert_eq!(
+            (b[0].lang.as_str(), b[0].name.as_deref()),
+            ("python", Some("main.py"))
+        );
+        // ~~~ fences hide what is inside like ```
+        assert!(tasks("~~~\n- [ ] no\n~~~\n- [ ] yes").len() == 1);
+    }
+
+    #[test]
+    fn room_for_code_output() {
+        // `th()` asks for 40pt under block 0; the closing fence's row gets it, unless edited
+        let ctx = eframe::egui::Context::default();
+        let src = "~~~python\nx\n~~~\nb\n";
+        for (reveal, tall) in [(None, true), (Some(2..=2), false)] {
+            let job = layout(src, reveal, None, &th(), 500.0);
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let g = ui.fonts_mut(|f| f.layout_job(job.clone()));
+                let (code, fence) = (g.rows[1].height(), g.rows[2].height());
+                assert_eq!(fence >= code + 40.0, tall, "{code} {fence}");
+            });
+            out.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn colors_python() {
+        let line = "def f(x): return print('a#b', 1.5) # é done\n";
+        let got: Vec<(&str, Tok)> = python_spans(line)
+            .into_iter()
+            .map(|(r, t)| (&line[r], t))
+            .collect();
+        use Tok::*;
+        assert_eq!(
+            got,
+            [
+                ("def", Keyword),
+                ("f", Function),
+                ("return", Keyword),
+                ("print", Builtin),
+                ("'a#b'", Str),
+                ("1.5", Number),
+                ("# é done", Comment)
+            ]
+        );
+        assert_eq!(python_spans("s = \"unclosed é"), [(4..16, Str)]);
     }
 
     #[test]
@@ -1412,5 +1836,31 @@ mod tests {
         assert_eq!(link_query("[[a]] b", 7), None); // already closed
         assert_eq!(link_query("[[a\nb", 5), None); // other line
         assert_eq!(link_query("plain", 5), None);
+    }
+
+    #[test]
+    fn bold_and_search_urls() {
+        let apply = |s: &str, from: usize, to: usize| {
+            let (r, rep) = toggle_bold(s, from, to).unwrap();
+            let mut out = s.to_string();
+            out.replace_range(r, &rep);
+            out
+        };
+        assert_eq!(apply("say hello world", 4, 10), "say **hello** world");
+        assert_eq!(apply("say **hello** world", 4, 13), "say hello world");
+        assert_eq!(apply("say **hello** world", 6, 11), "say hello world");
+        assert_eq!(
+            apply("say **a** and **b**", 4, 19),
+            "say ****a** and **b****"
+        );
+        assert_eq!(apply("one\n\n  two ", 0, 11), "**one**\n\n  **two** ");
+        assert_eq!(apply("**one**\n  **two**", 0, 17), "one\n  two");
+        assert_eq!(toggle_bold("   \n ", 0, 5), None);
+
+        assert_eq!(
+            search_url("  rust   traits & lifetimes/é "),
+            Some("https://duckduckgo.com/?q=rust+traits+%26+lifetimes%2F%C3%A9".into())
+        );
+        assert_eq!(search_url(" \n\t "), None);
     }
 }

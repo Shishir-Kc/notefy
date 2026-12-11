@@ -1,6 +1,6 @@
 [package]
 name = "notefy"
-version = "0.6.1"
+version = "0.8.1"
 edition = "2024"
 
 [dependencies]
@@ -20,6 +20,13 @@ hayro = "0.9"
 # pictures of websites: both already built for hayro / fastembed
 base64 = "0.22"
 zune-jpeg = "0.5"
+
+# touchpad pinch on Wayland (winit only passes it on macOS); all already built for winit/rfd
+[target.'cfg(target_os = "linux")'.dependencies]
+raw-window-handle = "0.6"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
 
 # too slow for moving pictures otherwise
 [profile.dev.package.zune-jpeg]

@@ -1,9 +1,11 @@
-//! Help (shortcuts, documentation of every math expression) and the "Insert math expression" search.
+//! Help (shortcuts and the user's keybinds, documentation of every math expression) and the "Insert math expression" search.
 
 use super::widgets::{fit_width, truncated};
 use super::*;
 use crate::{
-    icon, live,
+    icon,
+    keybinds::{self, Keybinds},
+    live,
     math::{Formula, Math},
     math_ref::{self, SECTIONS},
 };
@@ -12,28 +14,11 @@ use eframe::egui::{self, Color32, FontId, Key, RichText};
 /// Height of one expression row.
 const ROW: f32 = 58.0;
 
-/// Help's shortcuts page: groups of (keys, what they do).
+/// Help's shortcuts page: groups of (keys, what they do), after the user's keybinds.
 const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
-    (
-        "Notes",
-        &[
-            ("Ctrl+N", "New note"),
-            ("Ctrl+O", "Open another folder"),
-            ("Ctrl+S", "Save (autosave is on, too)"),
-            ("Ctrl+E", "Reading mode on / off"),
-            ("Ctrl+\\", "Show / hide the sidebar"),
-            ("Ctrl+P", "Show / hide the PDFs and websites"),
-        ],
-    ),
     (
         "Search",
         &[
-            ("Ctrl+Space", "Search all notes and their text"),
-            ("Ctrl+F", "Find in this note"),
-            (
-                "Alt+Space",
-                "Find in this note (if your desktop doesn't use it)",
-            ),
             ("Enter / Shift+Enter", "Find: next / previous match"),
             ("↑ / ↓", "Search lists: choose"),
             ("Enter", "Search lists: open or insert"),
@@ -43,13 +28,10 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
     (
         "Tabs and history",
         &[
-            ("Ctrl+T / Ctrl+W", "New tab / close tab"),
-            ("Ctrl+Tab / Ctrl+Shift+Tab", "Next / previous tab"),
             (
                 "Alt+1 … Alt+9",
                 "Go to that tab (of the PDFs with the mouse on them)",
             ),
-            ("Alt+← / Alt+→", "Back / forward"),
             ("Middle-click a tab", "Close it"),
             ("Drag a tab", "Move it to another place"),
             ("Ctrl+scroll over a PDF", "Zoom it"),
@@ -71,7 +53,6 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Home / End", "Start / end of the line"),
             ("Ctrl+Home / Ctrl+End", "Start / end of the note"),
             ("Ctrl+Backspace / Ctrl+Delete", "Delete a word"),
-            ("Ctrl+K", "Add a web link (to the selected words, if any)"),
             ("Ctrl+U", "Delete to the start of the line"),
             ("Esc", "Leave the text (click it to type again)"),
         ],
@@ -116,8 +97,38 @@ fn page_title(page: usize) -> &'static str {
     }
 }
 
-fn shortcuts_page(ui: &mut egui::Ui) {
+fn shortcuts_page(ui: &mut egui::Ui, kb: &mut Keybinds) {
     let p = &crate::theme::DARK;
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Your keybinds").strong().color(p.link));
+        ui.label(RichText::new("click one, then press the new keys").color(p.muted));
+    });
+    ui.add_space(2.0);
+    for (a, (_, what, ..)) in keybinds::ACTIONS.iter().enumerate() {
+        ui.horizontal(|ui| {
+            let w = ui.available_width();
+            let text = if kb.recording == Some(a) {
+                "Press keys… (Esc: cancel)".to_string()
+            } else {
+                keybinds::format(kb.keys[a])
+            };
+            ui.allocate_ui_with_layout(
+                egui::vec2((w - 8.0) * 0.45, 22.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_min_width(ui.available_width());
+                    if ui.selectable_label(kb.recording == Some(a), text).clicked() {
+                        kb.recording = Some(a);
+                    }
+                    if !kb.is_default(a) && ui.small_button("Reset").clicked() {
+                        kb.reset(a);
+                    }
+                },
+            );
+            ui.label(RichText::new(*what).color(p.muted));
+        });
+    }
     for (group, keys) in SHORTCUTS {
         ui.add_space(6.0);
         ui.label(RichText::new(*group).strong().color(p.link));
@@ -156,6 +167,7 @@ impl Notefy {
     /// Help modal; `self.help` is the shown page (see `page_title`).
     pub(crate) fn help_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut shown) = self.help else { return };
+        self.record_keybind(ctx);
         let p = self.pal();
         let math = self.live_theme(ctx).math;
         let (mut close, mut guide) = (false, false);
@@ -234,7 +246,7 @@ impl Notefy {
                                 .max_height(h)
                                 .min_scrolled_height(h)
                                 .auto_shrink(false)
-                                .show(ui, shortcuts_page);
+                                .show(ui, |ui| shortcuts_page(ui, &mut self.keybinds));
                             return;
                         };
                         let s = &SECTIONS[i];
@@ -259,6 +271,35 @@ impl Notefy {
         close |= modal.should_close() || guide;
         self.guide_due |= guide;
         self.help = (!close).then_some(shown);
+    }
+
+    /// Takes the keys pressed for the keybind being recorded, before Help sees them
+    /// (Esc cancels instead of closing Help).
+    fn record_keybind(&mut self, ctx: &egui::Context) {
+        let Some(a) = self.keybinds.recording else {
+            return;
+        };
+        let pressed = ctx.input_mut(|i| {
+            let at = i
+                .events
+                .iter()
+                .position(|e| matches!(e, egui::Event::Key { pressed: true, .. }))?;
+            let egui::Event::Key { key, modifiers, .. } = i.events.remove(at) else {
+                unreachable!()
+            };
+            // its typed text (Alt+digits, Shift+letters) goes nowhere
+            i.events.retain(|e| !matches!(e, egui::Event::Text(_)));
+            Some(keybinds::pressed_shortcut(key, modifiers))
+        });
+        let Some(s) = pressed else { return };
+        if s.logical_key == Key::Escape {
+            self.keybinds.recording = None;
+        } else if keybinds::usable(s) {
+            self.keybinds.set(a, s);
+            self.keybinds.recording = None;
+        } else {
+            self.flash("A keybind needs Ctrl or Alt (or an F key)");
+        }
     }
 
     /// Searchable list of expressions; Enter or a click inserts one into the note.

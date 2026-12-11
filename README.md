@@ -47,7 +47,7 @@ cargo run --release -- ~/notes # or point it at any folder
 - Autosave (1s idle); rename by editing the title (Enter or click away, Esc reverts)
 
 ## Shortcuts
-All of them are listed in Help (? in the sidebar).
+All of them are listed in Help (? in the sidebar). **Your keybinds**: at the top of Help's shortcuts page, click an action and press its new keys (it needs Ctrl or Alt, or an F key; keys another action had are swapped). They are kept in `~/.config/notefy/keybinds`. The keys below are the defaults.
 
 | Key | Action |
 |---|---|

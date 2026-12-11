@@ -7,6 +7,12 @@ use crate::{icon, live, vault::*};
 use eframe::egui::{self, Color32, FontId, Key, Margin, RichText, Stroke};
 use std::{fs, path::Path, time::Instant};
 
+/// Right-click menu for selected text in the editor.
+pub(crate) struct SelectionMenu {
+    range: egui::text::CCursorRange,
+    pos: egui::Pos2,
+}
+
 impl Notefy {
     pub(crate) fn live_theme(&self, ctx: &egui::Context) -> live::Theme {
         let p = self.pal();
@@ -28,6 +34,7 @@ impl Notefy {
             },
             tasks: self.tasks.clone(),
             task_colors: p.task,
+            code_out: self.code_gaps.clone(),
         }
     }
 
@@ -52,7 +59,10 @@ impl Notefy {
         }
         let busy = ctx.memory(|m| m.top_modal_layer().is_some()) || egui::Popup::is_any_open(ctx);
         // Esc in the text itself means leaving it; Esc on something open only closes that
-        let closing = self.find.is_some() || self.find_bar || self.preview.is_some();
+        let closing = self.find.is_some()
+            || self.find_bar
+            || self.preview.is_some()
+            || self.sel_menu.is_some();
         let left =
             ctx.memory(|m| m.had_focus_last_frame(id)) && ctx.input(|i| i.key_pressed(Key::Escape));
         if left && !closing && !busy {
@@ -99,6 +109,7 @@ impl Notefy {
                 char_to_byte(&self.buffer, a.min(b))..char_to_byte(&self.buffer, a.max(b))
             });
 
+        self.code_gaps = self.code_gaps(&ctx);
         let theme = self.live_theme(&ctx);
 
         // `[[query` or `{query` right before the cursor -> suggestion popup. Esc already dropped
@@ -122,6 +133,8 @@ impl Notefy {
             && self.link.last_query.as_deref() != Some(q)
         {
             self.link.results = match q.strip_prefix("[[") {
+                // `[[Name.canvas#` : its spaces
+                Some(q) if q.contains('#') && is_canvas_link(q) => self.space_suggestions(q),
                 Some(q) => {
                     let mut files = if q.trim().is_empty() {
                         self.notes.iter().take(50).map(|n| n.path.clone()).collect()
@@ -129,7 +142,8 @@ impl Notefy {
                         search_notes(&self.notes, q)
                     };
                     add_pdfs(&mut files, &self.vault, q);
-                    files.into_iter().map(Suggestion::File).collect()
+                    let files = files.into_iter().map(Suggestion::File);
+                    files.chain(self.space_suggestions(q)).collect()
                 }
                 None => {
                     let q = q[1..].trim().to_lowercase();
@@ -178,6 +192,8 @@ impl Notefy {
         let mut pdf_link = None;
         let mut canvas_link = None;
         let mut web = None;
+        let mut bold_req = None;
+        let mut search_req = None;
         // the cursor beside a link (just typed) isn't in it
         let in_link = |span: &std::ops::Range<usize>| {
             sel_bytes
@@ -268,6 +284,8 @@ impl Notefy {
                         &mut self.buffer
                     };
                     let before = egui::text_edit::TextEditState::load(ui.ctx(), id);
+                    // code block panels go here, under the text (`draw_code_blocks`)
+                    let code_bg = ui.painter().add(egui::Shape::Noop);
                     let out = egui::TextEdit::multiline(text)
                         .id(id)
                         .frame(egui::Frame::NONE)
@@ -280,6 +298,8 @@ impl Notefy {
                         draw_table_grids(ui, &out, &tables, p.border);
                     }
                     draw_formulas(ui, &out.galley, out.galley_pos, &theme);
+                    let embeds = self.draw_embeds(ui, &out.galley, out.galley_pos, &reveal);
+                    self.draw_code_blocks(ui, &out.galley, out.galley_pos, code_bg);
                     let boxes = draw_checkboxes(ui, &out, &self.buffer, &reveal, &theme, p.bg);
                     let r = &out.response.response;
                     if r.has_focus()
@@ -346,6 +366,9 @@ impl Notefy {
                     }
                     // pointing hand over links a click would follow
                     if let Some(pos) = r.hover_pos() {
+                        if embeds.iter().any(|e| e.0.contains(pos)) {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
                         let c = out.galley.cursor_from_pos(pos - out.galley_pos);
                         let byte = char_to_byte(&self.buffer, c.index.0);
                         if let Some((_, span)) = live::link_at(&self.buffer, byte)
@@ -361,12 +384,17 @@ impl Notefy {
                     let ctrl = ui.input(|i| i.modifiers.command);
                     if r.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
                         self.pressed_link = r.interact_pointer_pos().and_then(|pos| {
+                            // a canvas space drawn in the note opens the canvas there
+                            if let Some((_, t)) = embeds.iter().find(|e| e.0.contains(pos)) {
+                                let state = before.clone().unwrap_or_default();
+                                return Some((live::LinkHit::Wiki(t.clone()), state));
+                            }
                             let c = out.galley.cursor_from_pos(pos - out.galley_pos);
                             let byte = char_to_byte(&self.buffer, c.index.0);
                             let (hit, span) = live::link_at(&self.buffer, byte)?;
                             // past its end is the empty rest of the row
                             let on = byte < span.end && (ctrl || !in_link(&span));
-                            on.then(|| (hit, before.unwrap_or_default()))
+                            on.then(|| (hit, before.clone().unwrap_or_default()))
                         });
                     }
                     if r.clicked()
@@ -400,6 +428,89 @@ impl Notefy {
                                 None => self.cursors.remove(note),
                             };
                             state.store(ui.ctx(), id);
+                        }
+                    }
+
+                    // right-clicking selected text preserves the selection and opens Bold / Web search
+                    let (sec_pressed, sec_down) = ui.input(|i| {
+                        (
+                            i.pointer.button_pressed(egui::PointerButton::Secondary),
+                            i.pointer.button_down(egui::PointerButton::Secondary),
+                        )
+                    });
+                    if let Some(range) = self.sel_hold {
+                        let mut st = before.clone().unwrap_or_default();
+                        st.cursor.set_char_range(Some(range));
+                        st.store(ui.ctx(), id);
+                        if let Some(note) = &self.current {
+                            self.cursors.insert(note.clone(), range);
+                        }
+                        if r.secondary_clicked() {
+                            self.sel_hold = None;
+                            let pos = r
+                                .interact_pointer_pos()
+                                .or_else(|| ui.ctx().pointer_latest_pos())
+                                .unwrap_or(r.rect.center());
+                            self.sel_menu = Some(SelectionMenu { range, pos });
+                        } else if !sec_down {
+                            self.sel_hold = None;
+                        }
+                    } else if sec_pressed
+                        && r.hovered()
+                        && let Some(range) = before.as_ref().and_then(|st| st.cursor.char_range())
+                        && range.primary != range.secondary
+                    {
+                        let (a, b) = (range.primary.index.0, range.secondary.index.0);
+                        let (from, to) = (
+                            char_to_byte(&self.buffer, a.min(b)),
+                            char_to_byte(&self.buffer, a.max(b)),
+                        );
+                        if !self.buffer[from..to].trim().is_empty() {
+                            let mut st = before.clone().unwrap_or_default();
+                            st.cursor.set_char_range(Some(range));
+                            st.store(ui.ctx(), id);
+                            if let Some(note) = &self.current {
+                                self.cursors.insert(note.clone(), range);
+                            }
+                            if r.secondary_clicked() {
+                                let pos = r
+                                    .interact_pointer_pos()
+                                    .or_else(|| ui.ctx().pointer_latest_pos())
+                                    .unwrap_or(r.rect.center());
+                                self.sel_menu = Some(SelectionMenu { range, pos });
+                            } else if sec_down {
+                                self.sel_hold = Some(range);
+                            }
+                        }
+                    }
+
+                    if let Some(menu) = self.sel_menu.take() {
+                        let mut open = true;
+                        let (mut bold, mut search) = (false, false);
+                        egui::Popup::context_menu(r)
+                            .id(sel_menu_id())
+                            .at_position(menu.pos)
+                            .open_bool(&mut open)
+                            .show(|ui| {
+                                ui.set_min_width(140.0);
+                                if ui
+                                    .add_enabled(!reading, egui::Button::new("Bold"))
+                                    .clicked()
+                                {
+                                    bold = true;
+                                    ui.close();
+                                }
+                                if ui.button(format!("{}  Web search", icon::SEARCH)).clicked() {
+                                    search = true;
+                                    ui.close();
+                                }
+                            });
+                        if bold {
+                            bold_req = Some(menu.range);
+                        } else if search {
+                            search_req = Some(menu.range);
+                        } else if open && !r.changed() {
+                            self.sel_menu = Some(menu);
                         }
                     }
 
@@ -468,6 +579,14 @@ impl Notefy {
                                                             icon::TODO,
                                                             Some(p.task[t.status as usize]),
                                                         ),
+                                                        Suggestion::Space(c, name) => (
+                                                            name.as_str().into(),
+                                                            c.file_name()
+                                                                .unwrap_or_default()
+                                                                .to_string_lossy(),
+                                                            icon::CANVAS,
+                                                            None,
+                                                        ),
                                                     };
                                                     let active = i == self.link.sel;
                                                     let (rect, r) = ui.allocate_exact_size(
@@ -534,11 +653,32 @@ impl Notefy {
         if let Some(t) = pdf_link {
             self.open_pdf_link(&ctx, &t);
         }
+        if let Some(a) = self.code_action.take() {
+            self.code_act(&ctx, a);
+        }
         if let Some(t) = canvas_link {
             self.open_canvas_link(&t);
         }
         if let Some(u) = web {
             self.open_web(&ctx, &u);
+        }
+        if let Some(range) = bold_req {
+            self.bold_selection(&ctx, range);
+        }
+        if let Some(range) = search_req {
+            let (a, b) = (range.primary.index.0, range.secondary.index.0);
+            let (from, to) = (
+                char_to_byte(&self.buffer, a.min(b)),
+                char_to_byte(&self.buffer, a.max(b)),
+            );
+            let q = self.buffer.get(from..to).unwrap_or("").to_string();
+            let mut st = egui::text_edit::TextEditState::load(&ctx, id).unwrap_or_default();
+            st.cursor.set_char_range(Some(range));
+            st.store(&ctx, id);
+            if let Some(note) = &self.current {
+                self.cursors.insert(note.clone(), range);
+            }
+            self.open_web_search(&ctx, &q);
         }
         if let Some((t, wiki)) = self.pending_link.take() {
             self.open_note_link(&t, wiki);
@@ -576,6 +716,32 @@ impl Notefy {
         }
     }
 
+    /// Toggle `**bold**` on `range` in the editor and move the cursor to its end.
+    fn bold_selection(&mut self, ctx: &egui::Context, range: egui::text::CCursorRange) {
+        if self.reading() || self.current.is_none() {
+            return;
+        }
+        let (a, b) = (range.primary.index.0, range.secondary.index.0);
+        let (from, to) = (
+            char_to_byte(&self.buffer, a.min(b)),
+            char_to_byte(&self.buffer, a.max(b)),
+        );
+        let Some((rep, replacement)) = live::toggle_bold(&self.buffer, from, to) else {
+            return;
+        };
+        let (ca, cb) = (
+            self.buffer[..rep.start].chars().count(),
+            self.buffer[..rep.end].chars().count(),
+        );
+        let mut st = egui::text_edit::TextEditState::load(ctx, editor_id()).unwrap_or_default();
+        st.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+            egui::text::CCursor::new(ca),
+            egui::text::CCursor::new(cb),
+        )));
+        st.store(ctx, editor_id());
+        self.insert_at_cursor(ctx, &replacement, false);
+    }
+
     /// Replace the typed `[[query` or `{query` (bytes `start..end`) with a reference to `item`.
     fn complete_link(
         &mut self,
@@ -590,6 +756,20 @@ impl Notefy {
             }
             Suggestion::File(f) => (wikilink(&self.notes, f), "]]"),
             Suggestion::Task(t) => (format!("{{{}}}", t.name), "}"),
+            Suggestion::Space(c, name) => {
+                // drawn in the note when alone on its line (`live::canvas_embed`)
+                let link = pdf_wikilink(&self.vault, &self.base_dir(), c);
+                let target = link[2..link.len() - 2]
+                    .split('|')
+                    .next()
+                    .unwrap_or_default();
+                let bang = if self.buffer[..start].ends_with('!') {
+                    ""
+                } else {
+                    "!"
+                };
+                (format!("{bang}[[{target}#{name}]]"), "]]")
+            }
         };
         if self.buffer[end..].starts_with(close) {
             end += close.len();
@@ -924,6 +1104,10 @@ pub(crate) fn editor_id() -> egui::Id {
     egui::Id::unique("notefy-editor")
 }
 
+fn sel_menu_id() -> egui::Id {
+    egui::Id::unique("notefy-sel-menu")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1078,6 +1262,65 @@ mod tests {
     }
 
     #[test]
+    fn popup_offers_canvas_spaces() {
+        let dir = std::env::temp_dir().join(format!("notefy-spaces-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("Canvas")).unwrap();
+        let note = dir.join("a.md");
+        fs::write(&note, "").unwrap();
+        let space = |n: &str| format!(r#"{{"kind":"space","points":[0,0,9,9],"text":"{n}"}}"#);
+        let items = format!("{},{}", space("Logic gates"), space("Flow"));
+        fs::write(
+            dir.join("Canvas/Diagram.canvas"),
+            format!(r#"{{"items":[{items}]}}"#),
+        )
+        .unwrap();
+        let mut app = Notefy::with_vault(dir.clone());
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let frame = |app: &mut Notefy, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| app.editor(ui));
+            out.textures_delta.clear();
+        };
+        let enter = egui::Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        app.open(note);
+        frame(&mut app, vec![]);
+        ctx.memory_mut(|m| m.request_focus(editor_id()));
+        frame(&mut app, vec![]);
+        // by the space's name
+        frame(&mut app, vec![egui::Event::Text("[[logic".into())]);
+        frame(&mut app, vec![]);
+        let logic = Suggestion::Space(dir.join("Canvas/Diagram.canvas"), "Logic gates".into());
+        assert_eq!(app.link.results, [logic]);
+        frame(&mut app, vec![enter.clone()]);
+        assert_eq!(app.buffer, "![[Diagram.canvas#Logic gates]]");
+        // after `Name.canvas#`: all of that canvas's spaces
+        frame(
+            &mut app,
+            vec![egui::Event::Text("\n![[Diagram.canvas#".into())],
+        );
+        frame(&mut app, vec![]);
+        assert_eq!(app.link.results.len(), 2);
+        frame(&mut app, vec![enter]);
+        assert_eq!(
+            app.buffer,
+            "![[Diagram.canvas#Logic gates]]\n![[Diagram.canvas#Logic gates]]"
+        );
+        app.dirty = false;
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn clicking_links_opens_or_creates_notes() {
         use egui::{Event as E, Modifiers, PointerButton, pos2, vec2};
         let root = std::env::temp_dir().join(format!("notefy-click-{}", std::process::id()));
@@ -1176,5 +1419,109 @@ mod tests {
         assert_eq!(app.current, Some(root.join("sub/Other one.md")));
         assert_eq!(fs::read_to_string(&a).unwrap(), text);
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn right_clicking_selection_bolds_and_searches() {
+        use egui::{Event as E, Modifiers, PointerButton, pos2, text::CCursor, vec2};
+        let dir = std::env::temp_dir().join(format!("notefy-selmenu-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let note = dir.join("a.md");
+        fs::write(&note, "hello world").unwrap();
+        let mut app = Notefy::with_vault(dir.clone());
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let run = |app: &mut Notefy, events: Vec<E>| {
+            let size = vec2(800.0, 600.0);
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| app.editor(ui));
+            out.textures_delta.clear();
+            out.platform_output
+        };
+        let click = |app: &mut Notefy, pos, button| {
+            let ev = |pressed| E::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            run(app, vec![E::PointerMoved(pos)]);
+            run(app, vec![ev(true)]);
+            run(app, vec![ev(false)]);
+        };
+        let select = |app: &mut Notefy, a, b| {
+            ctx.memory_mut(|m| m.request_focus(editor_id()));
+            let mut st =
+                egui::text_edit::TextEditState::load(&ctx, editor_id()).unwrap_or_default();
+            let range = CCursorRange::two(CCursor::new(a), CCursor::new(b));
+            st.cursor.set_char_range(Some(range));
+            st.store(&ctx, editor_id());
+            run(app, vec![]);
+            run(app, vec![]);
+        };
+        app.open(note);
+        run(&mut app, vec![]);
+
+        // no selection: right-click does not open the menu
+        click(&mut app, pos2(80.0, 110.0), PointerButton::Secondary);
+        assert!(app.sel_menu.is_none());
+
+        // select "hello", right-click preserves the selection and opens the menu
+        select(&mut app, 0, 5);
+        click(&mut app, pos2(80.0, 110.0), PointerButton::Secondary);
+        assert!(app.sel_menu.is_some());
+        let menu_rect = ctx.memory(|m| m.area_rect(sel_menu_id())).unwrap();
+        // click "Bold" (top button in the menu)
+        click(
+            &mut app,
+            pos2(menu_rect.center().x, menu_rect.top() + 14.0),
+            PointerButton::Primary,
+        );
+        assert_eq!(app.buffer, "**hello** world");
+        assert!(app.sel_menu.is_none());
+
+        // select "world", right-click and choose "Web search" (bottom button)
+        select(&mut app, 10, 15);
+        click(&mut app, pos2(80.0, 110.0), PointerButton::Secondary);
+        assert!(app.sel_menu.is_some());
+        let menu_rect = ctx.memory(|m| m.area_rect(sel_menu_id())).unwrap();
+        let out = {
+            let pos = pos2(menu_rect.center().x, menu_rect.bottom() - 14.0);
+            let ev = |pressed| E::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            run(&mut app, vec![E::PointerMoved(pos)]);
+            run(&mut app, vec![ev(true)]);
+            run(&mut app, vec![ev(false)])
+        };
+        assert!(app.sel_menu.is_none());
+        let opened_search = !app.pdfs.is_empty()
+            || out.commands.iter().any(|c| {
+                matches!(c, egui::OutputCommand::OpenUrl(u) if u.url == "https://duckduckgo.com/?q=world")
+            });
+        assert!(opened_search);
+
+        // in reading mode, Bold is disabled and changes nothing
+        app.toggle_reading();
+        select(&mut app, 10, 15);
+        click(&mut app, pos2(80.0, 110.0), PointerButton::Secondary);
+        let menu_rect = ctx.memory(|m| m.area_rect(sel_menu_id())).unwrap();
+        click(
+            &mut app,
+            pos2(menu_rect.center().x, menu_rect.top() + 14.0),
+            PointerButton::Primary,
+        );
+        assert_eq!(app.buffer, "**hello** world");
+
+        app.dirty = false;
+        let _ = fs::remove_dir_all(&dir);
     }
 }

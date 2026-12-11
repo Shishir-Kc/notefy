@@ -2,6 +2,7 @@
 //! UI pieces live in submodules, each adding methods to `Notefy`.
 
 mod canvas;
+mod code;
 mod dialogs;
 mod downloads;
 mod editor;
@@ -109,6 +110,18 @@ pub(crate) struct Notefy {
     graph: Option<Graph>,
     /// The canvas in the active tab (when it shows one).
     canvas: canvas::Board,
+    /// Canvases drawn in notes (`![[Name.canvas#Space]]`), read when they change.
+    embedded: canvas::Embedded,
+    /// Programs run from code blocks, by file: their output.
+    runs: HashMap<PathBuf, crate::code::Run>,
+    /// The note each code file opened in a tab came from, to put edits back.
+    code_note: HashMap<PathBuf, PathBuf>,
+    /// Room under the open note's code blocks for their output (`live::Theme::code_out`).
+    code_gaps: std::rc::Rc<HashMap<usize, f32>>,
+    /// A code block button clicked while drawing the note.
+    code_action: Option<code::CodeAction>,
+    /// The line being typed for a running program's `input()`.
+    code_input: String,
     /// The vault's tasks, and the one being typed on the board.
     tasks: std::rc::Rc<[crate::tasks::Task]>,
     new_task: String,
@@ -128,6 +141,10 @@ pub(crate) struct Notefy {
     typing: bool,
     /// Editor cursor to keep restoring while a checkbox click is held (see `editor()`).
     check_hold: Option<egui::text_edit::TextEditState>,
+    /// Selection kept while right-clicking before the context menu opens.
+    sel_hold: Option<egui::text::CCursorRange>,
+    /// Right-click menu for the selected text (`Some` = open).
+    sel_menu: Option<editor::SelectionMenu>,
     /// `[[` and `{` suggestion popup in the editor.
     link: LinkPopup,
     /// "Add link" popup (`Some` = open).
@@ -143,6 +160,8 @@ pub(crate) struct Notefy {
     cloud: Option<Cloud>,
     /// Help (`Some` = open), showing this page.
     help: Option<usize>,
+    /// The user's shortcut for each action.
+    keybinds: crate::keybinds::Keybinds,
     /// "Insert math expression" popup (`Some` = open).
     math_picker: Option<help::MathPicker>,
     /// Invitation code dialog (`Some` = open).
@@ -189,6 +208,8 @@ enum View {
     Todo,
     /// The `.canvas` file in the tab's `path`.
     Canvas,
+    /// A code file (`codes/python/x.py`) in the code editor.
+    Code,
 }
 
 /// One editor tab: the note it shows (`None` = empty "New tab") and its own history.
@@ -225,6 +246,8 @@ enum Suggestion {
     File(PathBuf),
     /// A task (`{`).
     Task(crate::tasks::Task),
+    /// A canvas and the name of one of its spaces (`[[`), inserted as `![[Name.canvas#Space]]`.
+    Space(PathBuf, String),
 }
 
 #[derive(Default)]
@@ -248,6 +271,7 @@ impl Notefy {
     pub(crate) fn new(cc: &eframe::CreationContext<'_>, vault: PathBuf) -> Self {
         install_fonts(&cc.egui_ctx);
         apply_theme(&cc.egui_ctx);
+        crate::gestures::start(cc);
         let mut app = Self::with_vault(vault);
         app.index_at = Some(Instant::now() + INDEX_DELAY);
         app.start_cloud(&cc.egui_ctx);
@@ -306,6 +330,8 @@ impl Notefy {
             cursor_note: None,
             typing: false,
             check_hold: None,
+            sel_hold: None,
+            sel_menu: None,
             link: LinkPopup::default(),
             web_link: None,
             caret: egui::Pos2::ZERO,
@@ -331,6 +357,7 @@ impl Notefy {
             status_at: Instant::now(),
             cloud: None,
             help: None,
+            keybinds: crate::keybinds::Keybinds::load(),
             math_picker: None,
             invite: None,
             downloads: None,
@@ -351,6 +378,12 @@ impl Notefy {
             update: None,
             share: None,
             canvas: canvas::Board::open(""),
+            embedded: Default::default(),
+            runs: HashMap::new(),
+            code_note: HashMap::new(),
+            code_gaps: Default::default(),
+            code_action: None,
+            code_input: String::new(),
         };
         app.reload_tasks();
         app.refresh();
@@ -457,6 +490,8 @@ impl Notefy {
         self.active = 0;
         self.current = None;
         self.web_link = None;
+        self.sel_hold = None;
+        self.sel_menu = None;
         self.downloads = None;
         self.reviews.clear();
         self.list_reviews();
@@ -476,13 +511,18 @@ impl Notefy {
 
     pub(crate) fn save(&mut self) {
         // a canvas saves itself; `buffer` only holds its file as last read
-        if let (Some(p), true) = (&self.current, self.dirty)
-            && !is_canvas(p)
+        if let (Some(p), true) = (self.current.clone(), self.dirty)
+            && !is_canvas(&p)
         {
-            match fs::write(p, &self.buffer) {
+            match fs::write(&p, &self.buffer) {
                 Ok(_) => {
                     self.dirty = false;
-                    self.cloud_push(p);
+                    self.cloud_push(&p);
+                    if crate::code::is_code(&p) {
+                        self.code_to_note(&p);
+                    } else {
+                        self.store_code();
+                    }
                 }
                 Err(e) => self.flash(format!("Save failed: {e}")),
             }
@@ -497,6 +537,8 @@ impl Notefy {
     fn load(&mut self, path: Option<PathBuf>) {
         let before = self.current.clone();
         self.web_link = None;
+        self.sel_hold = None;
+        self.sel_menu = None;
         self.close_find();
         self.commit_title();
         self.save();
@@ -515,7 +557,10 @@ impl Notefy {
             }
             None => String::new(),
         };
-        if let Some(p) = path.as_ref().filter(|p| !is_canvas(p)) {
+        if let Some(p) = path
+            .as_ref()
+            .filter(|p| !is_canvas(p) && !crate::code::is_code(p))
+        {
             self.expand_to(p);
             // pick up edits made on the web by way of an older version
             self.cloud(Job::Pull {
@@ -531,14 +576,14 @@ impl Notefy {
             Some(View::Graph) => self.build_graph(),
             Some(View::Todo) => self.reload_tasks(),
             Some(View::Canvas) => self.canvas = canvas::Board::open(&self.buffer),
-            None => {}
+            Some(View::Code) | None => {}
         }
     }
 
     /// Navigate the active tab to `path`, recording it in the tab's history. The graph and the
     /// TO-DO board keep their tab, a canvas gets one of its own.
     pub(crate) fn open(&mut self, path: PathBuf) {
-        if self.view().is_some() || is_canvas(&path) {
+        if self.view().is_some() || is_canvas(&path) || crate::code::is_code(&path) {
             self.open_new_tab(path);
             return;
         }
@@ -627,7 +672,11 @@ impl Notefy {
         {
             Some(i) => self.switch_tab(i),
             None => self.insert_tab(Tab {
-                view: is_canvas(&path).then_some(View::Canvas),
+                view: if is_canvas(&path) {
+                    Some(View::Canvas)
+                } else {
+                    crate::code::is_code(&path).then_some(View::Code)
+                },
                 path: Some(path),
                 ..Default::default()
             }),
@@ -918,30 +967,12 @@ impl Notefy {
         &DARK
     }
 
-    /// Global keyboard shortcuts (consumed before any widget sees them).
-    /// Also list them in Help (`help::SHORTCUTS`) and the README.
+    /// Global keyboard shortcuts (consumed before any widget sees them), most of them the
+    /// user's keybinds (`crate::keybinds`, changed in Help). Also list them in the README.
     fn shortcuts(&mut self, ctx: &egui::Context) {
         use egui::Modifiers as M;
-        let ctrl_shift = M::COMMAND | M::SHIFT;
-        let k = ctx.input_mut(|i| {
-            [
-                i.consume_key(M::COMMAND, Key::S),
-                i.consume_key(M::COMMAND, Key::N),
-                i.consume_key(M::COMMAND, Key::Space),
-                i.consume_key(M::COMMAND, Key::T),
-                i.consume_key(M::COMMAND, Key::W),
-                i.consume_key(M::ALT, Key::ArrowLeft),
-                i.consume_key(M::ALT, Key::ArrowRight),
-                i.consume_key(ctrl_shift, Key::Tab),
-                i.consume_key(M::COMMAND, Key::Tab),
-                i.consume_key(M::COMMAND, Key::Backslash),
-                i.consume_key(M::COMMAND, Key::E),
-                i.consume_key(M::COMMAND, Key::F),
-                i.consume_key(M::ALT, Key::Space),
-                i.consume_key(M::COMMAND, Key::O),
-                i.consume_key(M::COMMAND, Key::P),
-            ]
-        });
+        let in_note = ctx.memory(|m| m.has_focus(editor::editor_id())) && !self.reading();
+        let k = ctx.input_mut(|i| self.keybinds.pressed(i, in_note));
         let [
             save,
             new,
@@ -958,6 +989,8 @@ impl Notefy {
             find_alt,
             open_folder,
             pdfs,
+            web_link,
+            math,
         ] = k;
         if pdfs {
             self.toggle_pdfs();
@@ -986,17 +1019,17 @@ impl Notefy {
             Some(n) => self.switch_tab(n),
             None => {}
         }
-        // elsewhere Ctrl+K keeps its text box meaning
-        if ctx.memory(|m| m.has_focus(editor::editor_id()))
-            && !self.reading()
-            && ctx.input_mut(|i| i.consume_key(M::COMMAND, Key::K))
-        {
+        if web_link {
             self.open_web_link(ctx);
+        }
+        // inserted at the cursor
+        if math {
+            self.math_picker = Some(Default::default());
         }
         if open_folder {
             self.pick_vault(ctx);
         }
-        if find_alt {
+        if find_alt && self.keybinds.keys[12].logical_key == Key::Space {
             // Alt+Space also arrives as a typed space
             ctx.input_mut(|i| {
                 i.events
@@ -1088,7 +1121,8 @@ impl eframe::App for Notefy {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let p = self.pal();
-        if self.guide.is_none() {
+        // while a keybind is recorded its keys are the new keybind, not an action
+        if self.guide.is_none() && self.keybinds.recording.is_none() {
             self.shortcuts(&ctx);
         }
         self.cloud_events(&ctx);
@@ -1173,6 +1207,8 @@ impl eframe::App for Notefy {
                     self.todo_view(ui);
                 } else if self.view() == Some(View::Canvas) {
                     self.canvas_view(ui);
+                } else if self.view() == Some(View::Code) {
+                    self.code_view(ui);
                 } else if self.current.is_some() {
                     if self.find_bar {
                         egui::Panel::top("find-bar")
