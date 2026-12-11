@@ -507,6 +507,7 @@ impl Notefy {
             let (a, b) = (r.primary.index.0, r.secondary.index.0);
             (a.min(b), a.max(b))
         });
+        let lang = code::lang_of(&file).unwrap_or(&code::PYTHON);
         if focused && let Some((a, b)) = sel {
             use egui::Modifiers as M;
             let (tab, untab, enter, comment, run) = ctx.input_mut(|i| {
@@ -521,12 +522,12 @@ impl Notefy {
             let edited = if tab || untab {
                 Some(code::indent(&self.buffer, a, b, untab))
             } else if comment {
-                Some(code::toggle_comment(&self.buffer, a, b))
+                Some(code::toggle_comment(&self.buffer, a, b, lang.comment))
             } else if enter {
                 let at = char_to_byte(&self.buffer, a);
                 let (mut t, _) = (self.buffer.clone(), 0);
                 t.replace_range(at..char_to_byte(&self.buffer, b), "");
-                let (t, c) = code::new_line(&t, a);
+                let (t, c) = code::new_line(&t, a, lang.opens);
                 Some((t, c, c))
             } else {
                 None
@@ -556,7 +557,7 @@ impl Notefy {
             };
             for line in text.as_str().split_inclusive('\n') {
                 let mut at = 0;
-                for (r, tok) in crate::live::python_spans(line) {
+                for (r, tok) in crate::live::code_spans(lang.name, line) {
                     job.append(&line[at..r.start], 0.0, base.clone());
                     let f = egui::TextFormat {
                         color: crate::live::SYNTAX[tok as usize],

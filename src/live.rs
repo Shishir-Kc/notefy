@@ -239,6 +239,7 @@ fn fence_info(line: &str) -> (String, Option<String>) {
     let first = words.next().unwrap_or("");
     match first.rsplit_once('.') {
         Some((stem, "py")) if !stem.is_empty() => ("python".into(), Some(first.into())),
+        Some((stem, "java")) if !stem.is_empty() => ("java".into(), Some(first.into())),
         _ => (first.to_lowercase(), words.next().map(str::to_string)),
     }
 }
@@ -273,7 +274,7 @@ pub fn code_blocks(src: &str) -> Vec<CodeBlock> {
     out
 }
 
-/// Kinds of Python token `python_spans` finds (index into `SYNTAX`).
+/// Kinds of token `code_spans` finds (index into `SYNTAX`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Tok {
     Keyword,
@@ -333,19 +334,143 @@ const PY_BUILTINS: &[&str] = &[
     "Exception",
 ];
 
-/// Colored tokens of one line of Python (byte ranges). One line at a time.
-/// shortcut: a string spanning lines (`"""…`) is only colored on its first line.
-pub fn python_spans(line: &str) -> Vec<(Range<usize>, Tok)> {
+const JAVA_KEYWORDS: &[&str] = &[
+    "abstract",
+    "assert",
+    "boolean",
+    "break",
+    "byte",
+    "case",
+    "catch",
+    "char",
+    "class",
+    "const",
+    "continue",
+    "default",
+    "do",
+    "double",
+    "else",
+    "enum",
+    "extends",
+    "final",
+    "finally",
+    "float",
+    "for",
+    "goto",
+    "if",
+    "implements",
+    "import",
+    "instanceof",
+    "int",
+    "interface",
+    "long",
+    "native",
+    "new",
+    "package",
+    "private",
+    "protected",
+    "public",
+    "record",
+    "return",
+    "short",
+    "static",
+    "strictfp",
+    "super",
+    "switch",
+    "synchronized",
+    "this",
+    "throw",
+    "throws",
+    "transient",
+    "try",
+    "var",
+    "void",
+    "volatile",
+    "while",
+    "yield",
+    "true",
+    "false",
+    "null",
+];
+const JAVA_BUILTINS: &[&str] = &[
+    "System",
+    "String",
+    "Math",
+    "Integer",
+    "Long",
+    "Double",
+    "Boolean",
+    "Character",
+    "Object",
+    "Scanner",
+    "StringBuilder",
+    "List",
+    "ArrayList",
+    "Map",
+    "HashMap",
+    "Set",
+    "HashSet",
+    "Arrays",
+    "Collections",
+    "Exception",
+    "RuntimeException",
+    "Thread",
+];
+
+/// What `code_spans` colors in one language.
+struct Syntax {
+    keywords: &'static [&'static str],
+    builtins: &'static [&'static str],
+    /// Starts a comment to the end of the line.
+    comment: &'static str,
+    /// Has `/* … */` comments too (colored on their own line only).
+    block_comments: bool,
+    /// Words after which a name is being defined (`def f`, `class A`).
+    defs: &'static [&'static str],
+}
+
+const PYTHON: Syntax = Syntax {
+    keywords: PY_KEYWORDS,
+    builtins: PY_BUILTINS,
+    comment: "#",
+    block_comments: false,
+    defs: &["def", "class"],
+};
+
+const JAVA: Syntax = Syntax {
+    keywords: JAVA_KEYWORDS,
+    builtins: JAVA_BUILTINS,
+    comment: "//",
+    block_comments: true,
+    defs: &["class", "interface", "enum", "record"],
+};
+
+/// Colored tokens of one line of code in the fence language `lang` (lowercase; none for a
+/// language without colors), byte ranges.
+pub fn code_spans(lang: &str, line: &str) -> Vec<(Range<usize>, Tok)> {
+    match lang {
+        "python" | "py" => spans(&PYTHON, line),
+        "java" => spans(&JAVA, line),
+        _ => vec![],
+    }
+}
+
+/// Colored tokens of one line (byte ranges). One line at a time.
+/// shortcut: a string or comment spanning lines (`"""…`, `/*…`) is only colored on its first line.
+fn spans(syn: &Syntax, line: &str) -> Vec<(Range<usize>, Tok)> {
     let (b, mut out, mut i) = (line.as_bytes(), vec![], 0);
+    let end = line.trim_end_matches(['\n', '\r']).len();
     while i < b.len() {
         let c = b[i];
         let start = i;
-        if c == b'#' {
-            out.push((
-                i..line.trim_end_matches(['\n', '\r']).len().max(i),
-                Tok::Comment,
-            ));
+        if line[i..].starts_with(syn.comment) {
+            out.push((i..end.max(i), Tok::Comment));
             break;
+        } else if syn.block_comments && line[i..].starts_with("/*") {
+            i = line[i + 2..]
+                .find("*/")
+                .map_or(end.max(i), |k| i + 2 + k + 2);
+            out.push((start..i, Tok::Comment));
         } else if c == b'"' || c == b'\'' {
             let triple = line[i..].starts_with(if c == b'"' { "\"\"\"" } else { "\'\'\'" });
             let q = if triple { 3 } else { 1 };
@@ -371,15 +496,15 @@ pub fn python_spans(line: &str) -> Vec<(Range<usize>, Tok)> {
                 i += 1;
             }
             let w = &line[start..i];
-            let after_def = out.last().is_some_and(|(r, _): &(Range<usize>, Tok)| {
-                matches!(&line[r.clone()], "def" | "class")
-            });
+            let after_def = out
+                .last()
+                .is_some_and(|(r, _): &(Range<usize>, Tok)| syn.defs.contains(&&line[r.clone()]));
             let call = line[i..].starts_with('(');
-            let tok = if PY_KEYWORDS.contains(&w) {
+            let tok = if syn.keywords.contains(&w) {
                 Some(Tok::Keyword)
             } else if after_def {
                 Some(Tok::Function)
-            } else if PY_BUILTINS.contains(&w) {
+            } else if syn.builtins.contains(&w) {
                 Some(Tok::Builtin)
             } else if call {
                 Some(Tok::Function)
@@ -728,16 +853,14 @@ pub fn layout(
             };
             let mut parts: Vec<(&str, TextFormat)> = vec![];
             let mut at = 0;
-            if lang == "python" || lang == "py" {
-                for (r, tok) in python_spans(line) {
-                    parts.push((&line[at..r.start], f.clone()));
-                    let colored = TextFormat {
-                        color: SYNTAX[tok as usize],
-                        ..f.clone()
-                    };
-                    parts.push((&line[r.clone()], colored));
-                    at = r.end;
-                }
+            for (r, tok) in code_spans(&lang, line) {
+                parts.push((&line[at..r.start], f.clone()));
+                let colored = TextFormat {
+                    color: SYNTAX[tok as usize],
+                    ..f.clone()
+                };
+                parts.push((&line[r.clone()], colored));
+                at = r.end;
             }
             parts.push((&line[at..], f.clone()));
             parts.push((nl, f));
@@ -1501,6 +1624,15 @@ mod tests {
             (b[0].lang.as_str(), b[0].name.as_deref()),
             ("python", Some("main.py"))
         );
+        let b = code_blocks("```Main.java\nx\n```\n~~~Java Hi\ny\n~~~\n");
+        assert_eq!(
+            (b[0].lang.as_str(), b[0].name.as_deref()),
+            ("java", Some("Main.java"))
+        );
+        assert_eq!(
+            (b[1].lang.as_str(), b[1].name.as_deref()),
+            ("java", Some("Hi"))
+        );
         // ~~~ fences hide what is inside like ```
         assert!(tasks("~~~\n- [ ] no\n~~~\n- [ ] yes").len() == 1);
     }
@@ -1524,7 +1656,7 @@ mod tests {
     #[test]
     fn colors_python() {
         let line = "def f(x): return print('a#b', 1.5) # é done\n";
-        let got: Vec<(&str, Tok)> = python_spans(line)
+        let got: Vec<(&str, Tok)> = code_spans("python", line)
             .into_iter()
             .map(|(r, t)| (&line[r], t))
             .collect();
@@ -1541,7 +1673,36 @@ mod tests {
                 ("# é done", Comment)
             ]
         );
-        assert_eq!(python_spans("s = \"unclosed é"), [(4..16, Str)]);
+        assert_eq!(code_spans("python", "s = \"unclosed é"), [(4..16, Str)]);
+        assert!(code_spans("rust", line).is_empty());
+    }
+
+    #[test]
+    fn colors_java() {
+        let line = "public class Hi { /* é */ int n = Math.max(2, 'c'); // \"x\" é\n";
+        let got: Vec<(&str, Tok)> = code_spans("java", line)
+            .into_iter()
+            .map(|(r, t)| (&line[r], t))
+            .collect();
+        use Tok::*;
+        assert_eq!(
+            got,
+            [
+                ("public", Keyword),
+                ("class", Keyword),
+                ("Hi", Function),
+                ("/* é */", Comment),
+                ("int", Keyword),
+                ("Math", Builtin),
+                ("max", Function),
+                ("2", Number),
+                ("'c'", Str),
+                ("// \"x\" é", Comment)
+            ]
+        );
+        // `#` isn't a comment in Java; an open `/*` colors the rest of its line
+        assert_eq!(code_spans("java", "a(#)"), [(0..1, Function)]);
+        assert_eq!(code_spans("java", "x /* é\n"), [(2..7, Comment)]);
     }
 
     #[test]
