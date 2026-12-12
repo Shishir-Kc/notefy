@@ -14,25 +14,83 @@ use std::{
     time::Duration,
 };
 
-/// Folder under `codes/` and file extension of a fence's language, if it runs.
-pub fn lang(word: &str) -> Option<(&'static str, &'static str)> {
-    matches!(word, "python" | "py").then_some(("python", "py"))
+/// A language whose code blocks run.
+pub struct Lang {
+    /// Its fence word, also the folder under `codes/` (`python`).
+    pub name: &'static str,
+    /// Other fence words for it (`py`).
+    aliases: &'static [&'static str],
+    /// File extension of its files (`py`).
+    pub ext: &'static str,
+    /// What starts a line comment (Ctrl+/ in the code tab).
+    pub comment: &'static str,
+    /// A line ending in this opens a block: Enter indents the next one more.
+    pub opens: char,
+    /// The program that runs a file (Linux/macOS, Windows), and its arguments before the file.
+    program: (&'static str, &'static str),
+    args: &'static [&'static str],
+    /// What has to be installed for it, said when the program can't be found.
+    needs: &'static str,
+}
+
+pub const PYTHON: Lang = Lang {
+    name: "python",
+    aliases: &["py"],
+    ext: "py",
+    comment: "#",
+    opens: ':',
+    program: ("python3", "python"),
+    args: &["-u"], // unbuffered: output shows as it is printed
+    needs: "Python 3",
+};
+
+/// Run as a single source file (Java 11+): `java Hello.java` compiles it in memory and runs
+/// the first class, so the file's name doesn't have to match a class and no `.class` is left.
+pub const JAVA: Lang = Lang {
+    name: "java",
+    aliases: &[],
+    ext: "java",
+    comment: "//",
+    opens: '{',
+    program: ("java", "java"),
+    // its output and errors as UTF-8 whatever the locale says, as `read_chunks` reads them
+    args: &["-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8"],
+    needs: "a JDK (Java 11 or newer)",
+};
+
+/// The languages that run.
+pub const LANGS: [&Lang; 2] = [&PYTHON, &JAVA];
+
+/// The language of a fence's word (lowercase), if it runs.
+pub fn lang(word: &str) -> Option<&'static Lang> {
+    LANGS
+        .into_iter()
+        .find(|l| l.name == word || l.aliases.contains(&word))
+}
+
+/// The language of a code file, by its extension.
+pub fn lang_of(path: &Path) -> Option<&'static Lang> {
+    let ext = path.extension()?.to_str()?;
+    LANGS.into_iter().find(|l| l.ext.eq_ignore_ascii_case(ext))
 }
 
 /// Is `path` a code file the code tab opens?
 pub fn is_code(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|x| x.eq_ignore_ascii_case("py"))
+    lang_of(path).is_some()
 }
 
 /// The note's blocks in a language that runs, and the file each is stored as: the name after
-/// the language (`~~~python hello.py`), else `<note name> <k>.py` (k-th unnamed one).
+/// the language (`~~~python hello.py`), else `<note name> <k>.<ext>` (k-th unnamed one of its
+/// language, so adding a block of another language never renames these).
 pub fn block_files(vault: &Path, note: &Path, src: &str) -> Vec<(CodeBlock, PathBuf)> {
     let stem = note.file_stem().unwrap_or_default().to_string_lossy();
-    let mut unnamed = 0;
+    let mut unnamed = std::collections::HashMap::new();
     let mut out = vec![];
     for b in live::code_blocks(src) {
-        let Some((folder, ext)) = lang(&b.lang) else {
+        let Some(Lang {
+            name: folder, ext, ..
+        }) = lang(&b.lang)
+        else {
             continue;
         };
         // the name is untrusted (shared notes): a bare file name, nothing like `../x`
@@ -41,8 +99,9 @@ pub fn block_files(vault: &Path, note: &Path, src: &str) -> Vec<(CodeBlock, Path
             Some(n) if n.to_lowercase().ends_with(&format!(".{ext}")) => n.into_owned(),
             Some(n) => format!("{n}.{ext}"),
             None => {
-                unnamed += 1;
-                format!("{stem} {unnamed}.{ext}")
+                let k = unnamed.entry(folder).or_insert(0);
+                *k += 1;
+                format!("{stem} {k}.{ext}")
             }
         };
         out.push((
@@ -124,22 +183,40 @@ enum Msg {
     Done(String),
 }
 
-/// Run the Python file `file` in its folder, the output read on threads.
+/// Run the code file `file` (a language in `LANGS`) in its folder, the output read on threads.
 pub fn run(file: &Path, ctx: &egui::Context) -> Run {
     let (tx, rx) = channel();
-    let python = if cfg!(windows) { "python" } else { "python3" };
-    let started = Command::new(python)
-        .arg("-u") // unbuffered: output shows as it is printed
-        .arg(file)
-        .current_dir(file.parent().unwrap_or(Path::new(".")))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
+    let started = match lang_of(file) {
+        None => Err(format!(
+            "Notefy can't run {} files",
+            file.extension().unwrap_or_default().to_string_lossy()
+        )),
+        Some(l) => {
+            let program = if cfg!(windows) {
+                l.program.1
+            } else {
+                l.program.0
+            };
+            Command::new(program)
+                .args(l.args)
+                .arg(file)
+                .current_dir(file.parent().unwrap_or(Path::new(".")))
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| match e.kind() {
+                    std::io::ErrorKind::NotFound => {
+                        format!("Can't start {program}: it needs {} installed", l.needs)
+                    }
+                    _ => format!("Can't start {program}: {e}"),
+                })
+        }
+    };
     let mut child = match started {
         Ok(c) => c,
-        Err(e) => {
-            let _ = tx.send(Msg::Done(format!("Can't start {python}: {e}")));
+        Err(why) => {
+            let _ = tx.send(Msg::Done(why.clone()));
             // a child that is already over, so `Run` stays simple
             let none = Command::new(if cfg!(windows) { "cmd" } else { "true" })
                 .args(if cfg!(windows) {
@@ -149,7 +226,7 @@ pub fn run(file: &Path, ctx: &egui::Context) -> Run {
                 })
                 .spawn();
             let Ok(none) = none else {
-                panic!("can't start even an empty process: {e}");
+                panic!("can't start even an empty process: {why}");
             };
             return Run {
                 out: String::new(),
@@ -359,8 +436,9 @@ pub fn indent(s: &str, a: usize, b: usize, out: bool) -> (String, usize, usize) 
     edit(s, &edits, a, b)
 }
 
-/// Ctrl+/: comment the touched lines with `# `, or uncomment them if all are.
-pub fn toggle_comment(s: &str, a: usize, b: usize) -> (String, usize, usize) {
+/// Ctrl+/: comment the touched lines with `mark` and a space (`# `, `// `), or uncomment them
+/// if all are.
+pub fn toggle_comment(s: &str, a: usize, b: usize, mark: &str) -> (String, usize, usize) {
     let (a, b) = (a.min(b), a.max(b));
     let code_at = |st: usize| st + s[st..].len() - s[st..].trim_start_matches([' ', '\t']).len();
     // blank lines are left alone
@@ -369,26 +447,32 @@ pub fn toggle_comment(s: &str, a: usize, b: usize) -> (String, usize, usize) {
         .map(code_at)
         .filter(|&at| at < s.len() && !s[at..].starts_with('\n'))
         .collect();
-    let all = !lines.is_empty() && lines.iter().all(|&at| s[at..].starts_with('#'));
+    let all = !lines.is_empty() && lines.iter().all(|&at| s[at..].starts_with(mark));
+    let spaced = format!("{mark} ");
     let edits: Vec<_> = lines
         .into_iter()
         .map(|at| match all {
-            true => (at, if s[at..].starts_with("# ") { 2 } else { 1 }, ""),
-            false => (at, 0, "# "),
+            true => (
+                at,
+                mark.len() + s[at + mark.len()..].starts_with(' ') as usize,
+                "",
+            ),
+            false => (at, 0, spaced.as_str()),
         })
         .collect();
     edit(s, &edits, a, b)
 }
 
-/// Enter at char `at`: a new line indented like this one, one level more after a `:`.
-pub fn new_line(s: &str, at: usize) -> (String, usize) {
+/// Enter at char `at`: a new line indented like this one, one level more after `opens`
+/// (`:` in Python, `{` in Java).
+pub fn new_line(s: &str, at: usize, opens: char) -> (String, usize) {
     let at_b = byte(s, at);
     let line = s[..at_b].rsplit('\n').next().unwrap_or("");
     let mut pad: String = line
         .chars()
         .take_while(|c| *c == ' ' || *c == '\t')
         .collect();
-    if line.trim_end().ends_with(':') {
+    if line.trim_end().ends_with(opens) {
         pad.push_str(INDENT);
     }
     let mut t = s.to_string();
@@ -423,6 +507,22 @@ mod tests {
         // the empty one gets code
         let filled = put_back(v, note, src, &files[2], "é").unwrap();
         assert!(filled.ends_with("~~~python\né\n~~~\n"));
+        // Java: by the fence word or a file name alone; unnamed ones numbered apart from Python's
+        let src = "```java\na\n```\n```Main.java\nb\n```\n~~~java Hi\nc\n~~~\n```python\nd\n```\n";
+        let files: Vec<PathBuf> = block_files(v, note, src).into_iter().map(|b| b.1).collect();
+        assert_eq!(
+            files,
+            [
+                "/v/codes/java/My note 1.java",
+                "/v/codes/java/Main.java",
+                "/v/codes/java/Hi.java",
+                "/v/codes/python/My note 1.py",
+            ]
+            .map(PathBuf::from)
+        );
+        assert!(is_code(Path::new("/v/codes/java/A.JAVA")) && !is_code(Path::new("a.rs")));
+        assert_eq!(lang("py").map(|l| l.name), Some("python"));
+        assert_eq!(lang_of(Path::new("x.java")).map(|l| l.comment), Some("//"));
     }
 
     #[test]
@@ -450,6 +550,56 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Run `file` to its end, typing `typed` into it.
+    fn run_to_end(file: &Path, typed: &str) -> Run {
+        let mut r = run(file, &egui::Context::default());
+        r.send(typed);
+        for _ in 0..1500 {
+            r.poll();
+            if r.done.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        r
+    }
+
+    #[test]
+    fn runs_java() {
+        if Command::new("java").arg("-version").output().is_err() {
+            return; // no JDK here
+        }
+        let dir = std::env::temp_dir().join(format!("notefy-java-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let note = dir.join("n.md");
+        // an unnamed block (`n 1.java`: a space, no class of that name) whose public class
+        // has another name, reading a line; then one that doesn't compile
+        let src = "```java\nimport java.util.Scanner;\n\npublic class Hello {\n    \
+                   public static void main(String[] a) {\n        \
+                   System.out.print(\"Name: \");\n        \
+                   String n = new Scanner(System.in).nextLine();\n        \
+                   System.out.println(\"hé \" + n);\n        System.exit(3);\n    }\n}\n```\n\
+                   ~~~java Bad\nclass Bad { int x = \"s\"; }\n~~~\n";
+        assert_eq!(store(&dir, &note, src).unwrap().len(), 2);
+        let r = run_to_end(&dir.join("codes/java/n 1.java"), "yes");
+        // (a JAVA_TOOL_OPTIONS in the environment makes java print a line of its own)
+        let lines = r.out.split_inclusive('\n');
+        let out: String = lines.filter(|l| !l.starts_with("Picked up ")).collect();
+        assert_eq!(out, "yes\nName: hé yes\n");
+        assert_eq!(r.done.as_deref(), Some("Exited with code 3"));
+        let r = run_to_end(&dir.join("codes/java/Bad.java"), "");
+        assert!(r.out.contains("error: incompatible types"), "{:?}", r.out);
+        assert_eq!(r.done.as_deref(), Some("Exited with code 1"));
+        assert!(!dir.join("codes/java/Hello.class").exists()); // compiled in memory
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn says_what_is_missing() {
+        let r = run_to_end(Path::new("/nowhere/x.rs"), "");
+        assert_eq!(r.done.as_deref(), Some("Notefy can't run rs files"));
+    }
+
     #[test]
     fn output_like_a_terminal() {
         let mut out = String::from("old\n");
@@ -471,12 +621,24 @@ mod tests {
         assert_eq!((t.as_str(), a, b), ("x\ny\nz", 0, 3));
         assert_eq!(indent("  é", 3, 3, true).0, "é");
         // comments
-        let (t, ..) = toggle_comment("a\n  b\n\nc", 0, 6);
+        let (t, ..) = toggle_comment("a\n  b\n\nc", 0, 6, "#");
         assert_eq!(t, "# a\n  # b\n\nc");
-        assert_eq!(toggle_comment(&t, 0, 10).0, "a\n  b\n\nc");
-        assert_eq!(toggle_comment("é = 1", 2, 2), ("# é = 1".into(), 4, 4));
-        // Enter keeps the indent, adds one after a colon
-        assert_eq!(new_line("    if x:", 9), ("    if x:\n        ".into(), 18));
-        assert_eq!(new_line("  é", 3), ("  é\n  ".into(), 6));
+        assert_eq!(toggle_comment(&t, 0, 10, "#").0, "a\n  b\n\nc");
+        assert_eq!(toggle_comment("é = 1", 2, 2, "#"), ("# é = 1".into(), 4, 4));
+        // Java's comments
+        let (t, a, _) = toggle_comment("int x;\n  y();", 0, 9, "//");
+        assert_eq!((t.as_str(), a), ("// int x;\n  // y();", 0));
+        assert_eq!(toggle_comment(&t, 0, 12, "//").0, "int x;\n  y();");
+        assert_eq!(toggle_comment("//x", 0, 0, "//").0, "x");
+        // Enter keeps the indent, adds one after a colon (Python) or a brace (Java)
+        assert_eq!(
+            new_line("    if x:", 9, ':'),
+            ("    if x:\n        ".into(), 18)
+        );
+        assert_eq!(new_line("  é", 3, ':'), ("  é\n  ".into(), 6));
+        assert_eq!(
+            new_line("  if (x) {", 10, '{'),
+            ("  if (x) {\n      ".into(), 17)
+        );
     }
 }

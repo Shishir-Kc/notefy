@@ -208,7 +208,7 @@ enum View {
     Todo,
     /// The `.canvas` file in the tab's `path`.
     Canvas,
-    /// A code file (`codes/python/x.py`) in the code editor.
+    /// A code file (`codes/python/x.py`, `codes/java/X.java`) in the code editor.
     Code,
 }
 
