@@ -996,6 +996,7 @@ impl Notefy {
         }
         if resp.drag_stopped_by(PointerButton::Primary) {
             b.handle = None;
+            let mut naming = None;
             if let Some(mut d) = b.drawing.take()
                 && d.points.first() != d.points.last()
             {
@@ -1016,15 +1017,19 @@ impl Notefy {
                     b.selected = vec![b.items.len()];
                 }
                 b.items.push(d);
-                changed |= b.commit();
                 if space {
-                    // name it right away
-                    b.before = Some(b.items.clone());
-                    b.typing = Some((b.items.len() - 1, false));
-                    b.selected.clear();
+                    naming = Some(b.items.len() - 1);
                 }
             }
             changed |= b.commit();
+            if let Some(i) = naming {
+                // name it right away: a step of its own, saved when the name is done (set
+                // after the commit above, which would otherwise take it and leave the name
+                // unsaved and out of Ctrl+Z)
+                b.before = Some(b.items.clone());
+                b.typing = Some((i, false));
+                b.selected.clear();
+            }
         }
         if resp.clicked()
             && let Some(c) = resp.interact_pointer_pos()
@@ -1284,6 +1289,78 @@ mod tests {
         run(&mut app, vec![E::Text("hi".into())]);
         run(&mut app, vec![]);
         assert_eq!(app.canvas.items[0].text, "hi");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn space_name_kept_on_enter() {
+        use egui::{Event as E, Modifiers, vec2};
+        let root = std::env::temp_dir().join(format!("notefy-canvas-space-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("a.canvas");
+        fs::write(&path, to_json(&[])).unwrap();
+        let mut app = Notefy::with_vault(root.clone());
+        app.open(path.clone());
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let run = |app: &mut Notefy, events: Vec<E>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| app.canvas_view(ui));
+            out.textures_delta.clear();
+        };
+        let key = |key| E::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let button = |pos, pressed| E::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        run(&mut app, vec![]);
+        run(&mut app, vec![key(Key::S)]);
+        assert_eq!(app.canvas.tool, Tool::Space);
+        let (from, to) = (pos2(200.0, 200.0), pos2(400.0, 350.0));
+        run(&mut app, vec![E::PointerMoved(from), button(from, true)]);
+        run(&mut app, vec![E::PointerMoved(pos2(300.0, 300.0))]);
+        run(&mut app, vec![E::PointerMoved(to)]);
+        run(&mut app, vec![button(to, false)]);
+        for _ in 0..3 {
+            run(&mut app, vec![]);
+        }
+        assert_eq!(app.canvas.typing, Some((0, true)));
+        assert_eq!(app.canvas.items[0].text, "Space 1");
+        run(&mut app, vec![E::Text(" Logic".into())]);
+        run(&mut app, vec![key(Key::Enter)]);
+        run(&mut app, vec![]);
+        assert_eq!(app.canvas.typing, None);
+        // the name is in the file, not only on screen
+        let saved = parse(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            (saved[0].kind, saved[0].text.as_str()),
+            (Tool::Space, "Space 1 Logic")
+        );
+        // Ctrl+Z takes back the name, then the space
+        let ctrl_z = E::Key {
+            key: Key::Z,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        };
+        run(&mut app, vec![ctrl_z.clone()]);
+        assert_eq!(app.canvas.items[0].text, "Space 1");
+        run(&mut app, vec![ctrl_z]);
+        assert!(app.canvas.items.is_empty());
         fs::remove_dir_all(&root).unwrap();
     }
 
