@@ -1064,7 +1064,12 @@ fn draw_checkboxes(
 }
 
 /// Paint the math formulas over the gaps `live::layout` left for them.
-fn draw_formulas(ui: &egui::Ui, galley: &egui::Galley, pos: egui::Pos2, th: &live::Theme) {
+pub(crate) fn draw_formulas(
+    ui: &egui::Ui,
+    galley: &egui::Galley,
+    pos: egui::Pos2,
+    th: &live::Theme,
+) {
     for f in live::formulas(&galley.job, th) {
         let row = galley
             .pos_from_cursor(egui::text::CCursor::new(f.at))

@@ -227,6 +227,8 @@ pub(crate) struct Ask {
     pub(crate) question: String,
     /// The note open in Notefy, relative to the vault.
     pub(crate) open_note: Option<String>,
+    /// PDFs open beside the note, relative to the vault.
+    pub(crate) open_pdfs: Vec<String>,
     /// Earlier questions and answers of this chat (a local model has no memory of them).
     pub(crate) history: Vec<(String, String)>,
     /// The Claude Code / OpenCode conversation to continue.
@@ -325,6 +327,13 @@ fn prompt(a: &Ask, with_system: bool) -> String {
     }
     if let Some(n) = &a.open_note {
         p.push_str(&format!("(The note open in Notefy is `{n}`.)\n\n"));
+    }
+    if !a.open_pdfs.is_empty() {
+        let names: Vec<String> = a.open_pdfs.iter().map(|n| format!("`{n}`")).collect();
+        p.push_str(&format!(
+            "(Open beside it: {}. \"This PDF\" means one of these.)\n\n",
+            names.join(", ")
+        ));
     }
     p.push_str(&a.question);
     p
@@ -738,7 +747,13 @@ fn ask_ollama(a: &Ask, send: &impl Fn(Event) -> bool, stop: &AtomicBool) -> Resu
         send(Event::Activity(format!("Reading {n} new PDFs")));
     });
     let sources = gather(&a.vault);
-    let (context, used) = pick_context(&a.question, a.open_note.as_deref(), &sources, BUDGET);
+    let open: Vec<&str> = a
+        .open_note
+        .iter()
+        .chain(&a.open_pdfs)
+        .map(|s| s.as_str())
+        .collect();
+    let (context, used) = pick_context(&a.question, &open, &sources, BUDGET);
     for u in &used {
         send(Event::Activity(format!("Read {u}")));
     }
@@ -849,11 +864,11 @@ pub(crate) fn keywords(q: &str) -> Vec<String> {
 }
 
 /// The notes and sources for a local model, most relevant first, within `budget` characters:
-/// the open note, then by how often the question's words appear (in the name counts more).
+/// what is open (the note, PDFs beside it), then by how often the question's words appear (in the name counts more).
 /// Also returns the names of what was given.
 pub(crate) fn pick_context(
     question: &str,
-    open_note: Option<&str>,
+    open: &[&str],
     sources: &[Source],
     budget: usize,
 ) -> (String, Vec<String>) {
@@ -861,7 +876,9 @@ pub(crate) fn pick_context(
     let mut scored: Vec<(usize, &Source)> = sources
         .iter()
         .filter_map(|s| {
-            let open = open_note.is_some_and(|n| s.name == n || s.name == format!("{n}.md"));
+            let open = open
+                .iter()
+                .any(|n| s.name == *n || s.name == format!("{n}.md"));
             let name = s.name.to_lowercase();
             let text = s.text.to_lowercase();
             let score: usize = words
@@ -1155,7 +1172,7 @@ mod tests {
         ];
         let (ctx, used) = pick_context(
             "What does Newton say about force?",
-            Some("Open"),
+            &["Open"],
             &sources,
             10_000,
         );
@@ -1163,7 +1180,7 @@ mod tests {
         assert!(ctx.contains("===== Physics/Newton.md =====\nForce is mass"));
         assert!(!ctx.contains("buy milk"));
         // the budget cuts what is given
-        let (ctx, _) = pick_context("Newton force", None, &sources, 300);
+        let (ctx, _) = pick_context("Newton force", &[], &sources, 300);
         assert!(ctx.chars().count() <= 400);
         assert_eq!(keywords("What is THE force, force?"), ["force"]);
     }
@@ -1206,5 +1223,23 @@ mod tests {
         );
         assert_eq!(note_name("??"), "Companion answer");
         let _ = fs::remove_dir_all(&v);
+    }
+
+    #[test]
+    fn pdfs_open_beside_are_named() {
+        let a = Ask {
+            provider: Provider::Claude,
+            model: String::new(),
+            vault: PathBuf::from("/v"),
+            question: "Sum up this PDF".into(),
+            open_note: Some("Physics/Newton.md".into()),
+            open_pdfs: vec!["Source/Syllabus.pdf".into()],
+            history: vec![],
+            session: None,
+        };
+        let p = prompt(&a, false);
+        assert!(p.contains("`Physics/Newton.md`"));
+        assert!(p.contains("Open beside it: `Source/Syllabus.pdf`"));
+        assert!(p.ends_with("Sum up this PDF"));
     }
 }

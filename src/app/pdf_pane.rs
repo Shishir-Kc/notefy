@@ -26,7 +26,7 @@ pub(crate) enum Pane {
 
 impl Pane {
     /// The PDF's file.
-    fn path(&self) -> Option<&Path> {
+    pub(crate) fn path(&self) -> Option<&Path> {
         match self {
             Pane::Pdf(d) => Some(&d.path),
             Pane::Web(_) => None,
@@ -201,6 +201,17 @@ impl Notefy {
                         );
                         add = icon_button_at(ui, plus, icon::ADD, "Open another PDF", false)
                             .clicked();
+                        // ask about what is open here
+                        let ai = Rect::from_center_size(
+                            pos2(strip.right() - 8.0 - ICON_BTN / 2.0, strip.center().y + 3.0),
+                            Vec2::splat(ICON_BTN),
+                        );
+                        let on = self.companion_beside;
+                        if icon_button_at(ui, ai, icon::SPARKLE, "Ask the AI Companion", on)
+                            .clicked()
+                        {
+                            self.toggle_companion_beside();
+                        }
                     });
                 let shown = self.pdfs.get_mut(self.pdf_at);
                 match shown.or(self.pdf_leaving.as_mut()) {
