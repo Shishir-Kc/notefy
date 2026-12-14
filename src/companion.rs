@@ -1,8 +1,9 @@
 //! Your AI Companion, the engine: which AI answers (a local model through Ollama, Claude through
 //! Claude Code's headless mode `claude -p`, or OpenCode's `opencode run`), asking it on worker
-//! threads, reading what it streams back, and the context a local model is given. The AI only
-//! ever reads the vault: nothing here writes to the user's notes (the UI saves an answer as a
-//! note on a click). Logins and keys stay with Claude Code / OpenCode; Notefy stores none. No UI.
+//! threads, reading what it streams back, and the context a local model is given. What the AI
+//! may do is the user's `Access` (read only by default; a local model only ever reads); nothing
+//! here writes to the user's notes itself. Logins and keys stay with Claude Code / OpenCode;
+//! Notefy stores none. No UI.
 
 use crate::{
     config::{config_file, write_config},
@@ -13,7 +14,7 @@ use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, ChildStdin, Command, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -22,6 +23,81 @@ use std::{
     thread,
     time::{Duration, SystemTime},
 };
+
+/// What the AI may do (Claude Code and OpenCode; a local model has no tools, it only reads).
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub(crate) enum Access {
+    /// Reads the vault, changes nothing.
+    #[default]
+    Read,
+    /// Also creates and edits notes in the vault; no commands, nothing outside it.
+    Edit,
+    /// Edits notes; commands and anything outside the vault wait for the user's Allow.
+    Ask,
+    /// Anything, without asking.
+    Yolo,
+}
+
+impl Access {
+    pub(crate) const ALL: [Access; 4] = [Access::Read, Access::Edit, Access::Ask, Access::Yolo];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Access::Read => "Read only",
+            Access::Edit => "Edit notes",
+            Access::Ask => "Ask first",
+            Access::Yolo => "YOLO",
+        }
+    }
+
+    pub(crate) fn about(self) -> &'static str {
+        match self {
+            Access::Read => "Reads your vault, changes nothing",
+            Access::Edit => "Reads and changes notes in your vault, runs no commands",
+            Access::Ask => "Changes notes, asks before commands or files outside the vault",
+            Access::Yolo => "Does anything without asking, commands included",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Access::Read => "read",
+            Access::Edit => "edit",
+            Access::Ask => "ask",
+            Access::Yolo => "yolo",
+        }
+    }
+
+    fn from_key(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|a| a.key() == s)
+    }
+
+    /// Told to the AI: what it may do.
+    fn rules(self) -> &'static str {
+        match self {
+            Access::Read => {
+                "You can only read: never create, change or delete files, and run no \
+                commands."
+            }
+            Access::Edit => {
+                "When the user asks, you may create and edit notes (`.md` files) in \
+                the vault; never delete files, never touch anything outside the vault, and run \
+                no commands. Say what you changed, naming each note as a [[wikilink]]."
+            }
+            Access::Ask => {
+                "When the user asks, you may create and edit notes in the vault. \
+                Commands and anything outside the vault wait for the user's approval, which \
+                Notefy asks for; when one is refused, don't try another way around it. Say what \
+                you changed, naming each note as a [[wikilink]]."
+            }
+            Access::Yolo => {
+                "When the user asks, you may create, edit and delete files and run \
+                commands, without asking. Make the smallest change that does it, and say what \
+                you changed, naming each note as a [[wikilink]]."
+            }
+        }
+    }
+}
 
 /// Who answers.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -46,6 +122,15 @@ impl Provider {
     }
 
     /// Its name in the settings file.
+    /// A line under its name in the menu.
+    pub(crate) fn about(self) -> &'static str {
+        match self {
+            Provider::Local => "A model on this computer, through Ollama",
+            Provider::Claude => "Your Claude Code sign-in",
+            Provider::OpenCode => "The models your OpenCode is set up with",
+        }
+    }
+
     fn key(self) -> &'static str {
         match self {
             Provider::Local => "local",
@@ -80,6 +165,7 @@ pub(crate) struct Settings {
     pub(crate) provider: Provider,
     /// Model name, one of `Found::models` (empty = not known yet: the provider's default).
     pub(crate) model: String,
+    pub(crate) access: Access,
 }
 
 impl Default for Settings {
@@ -87,6 +173,7 @@ impl Default for Settings {
         Self {
             provider: Provider::Claude,
             model: String::new(),
+            access: Access::Read,
         }
     }
 }
@@ -105,6 +192,7 @@ impl Settings {
             match k.trim() {
                 "provider" => s.provider = Provider::from_key(v.trim()).unwrap_or(s.provider),
                 "model" => s.model = v.trim().to_string(),
+                "access" => s.access = Access::from_key(v.trim()).unwrap_or(s.access),
                 _ => {}
             }
         }
@@ -113,9 +201,10 @@ impl Settings {
 
     fn format(&self) -> String {
         format!(
-            "provider = {}\nmodel = {}\n",
+            "provider = {}\nmodel = {}\naccess = {}\n",
             self.provider.key(),
-            self.model
+            self.model,
+            self.access.key()
         )
     }
 
@@ -152,6 +241,55 @@ impl Found {
             Provider::OpenCode => self.opencode_models.clone(),
         }
     }
+}
+
+/// How a model is shown: its name, where it comes from (OpenCode's provider), and a line about
+/// it when known.
+pub(crate) fn model_info(p: Provider, id: &str) -> (String, String, Option<&'static str>) {
+    let about = match id {
+        "fable" => Some("For your toughest challenges"),
+        "opus" => Some("For complex work and everyday tasks"),
+        "sonnet" => Some("Most efficient for simpler tasks"),
+        "haiku" => Some("Fastest for quick answers"),
+        _ => None,
+    };
+    match p {
+        Provider::Claude => {
+            let mut n = id.to_string();
+            if let Some(f) = n.get_mut(..1) {
+                f.make_ascii_uppercase();
+            }
+            (n, String::new(), about)
+        }
+        Provider::OpenCode => match id.split_once('/') {
+            Some((from, name)) => (name.to_string(), from.to_string(), None),
+            None => (id.to_string(), String::new(), None),
+        },
+        Provider::Local => (id.to_string(), String::new(), None),
+    }
+}
+
+/// "Good morning" / "afternoon" / "evening" by the local hour (from `date`, std has no time
+/// zones); "Hello" where there is no `date` (Windows).
+pub(crate) fn greeting() -> String {
+    let hour = Command::new("date")
+        .arg("+%H")
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .trim()
+                .parse::<u32>()
+                .ok()
+        });
+    match hour {
+        Some(5..=11) => "Good morning",
+        Some(12..=17) => "Good afternoon",
+        Some(_) => "Good evening",
+        None => "Hello",
+    }
+    .into()
 }
 
 /// Claude Code's aliases, each the latest model of its family.
@@ -238,24 +376,35 @@ pub(crate) enum Event {
     Activity(String),
     /// The conversation's id, to ask follow-ups in the same one.
     Session(String),
+    /// Claude Code asks to use a tool (Ask mode): answered by `Running::answer` with `input`.
+    Permission {
+        id: String,
+        tool: String,
+        detail: String,
+        input: Value,
+    },
     /// Finished; the whole answer when the stream had no pieces of it.
     Done(Option<String>),
     Failed(String),
 }
 
-/// Told to the AI before the user's question.
-pub(crate) const SYSTEM: &str = "You are the AI companion inside Notefy, a Markdown notes app. \
+/// Told to the AI before the user's question; `{rules}` is what it may do (`Access::rules`).
+const SYSTEM: &str = "You are the AI companion inside Notefy, a Markdown notes app. \
 The current folder is the user's notes vault: notes are `.md` files in folders (spaces) they \
 made, `[[Name]]` links one note to another, drawings are `.canvas` JSON files (mostly in \
 `Canvas/`, text in their `text` fields), PDFs and other sources they added are mostly in \
 `Source/`, code blocks are stored in `codes/`, and the to-do list is `.notefy/tasks.md`. The \
 text of every PDF is kept in `.notefy/companion/pdf-text/<path of the PDF>.txt`, so search and \
 read those, or the PDF itself. Everything else in `.notefy/` is Notefy's own data (indexes, \
-caches, settings), not the user's content: never list, search or read it, and don't mention it. \
-You can only read: never create, change or delete files, and \
-run no commands. Answer in Markdown, briefly, from the user's own notes and sources where they \
+caches, settings), not the user's content: never list, search, read or change it, and don't mention it. \
+{rules} Answer in Markdown, briefly, from the user's own notes and sources where they \
 cover the question, and name each note you used as a [[wikilink]] (its path without `.md`). \
 When the vault doesn't cover it, say so, then answer from what you know.";
+
+/// The instructions for an AI with `access`.
+pub(crate) fn system(access: Access) -> String {
+    SYSTEM.replace("{rules}", access.rules())
+}
 
 /// One question to ask.
 pub(crate) struct Ask {
@@ -267,6 +416,9 @@ pub(crate) struct Ask {
     pub(crate) open_note: Option<String>,
     /// PDFs open beside the note, relative to the vault.
     pub(crate) open_pdfs: Vec<String>,
+    /// Files the user tagged with `@path` in the question, relative to the vault.
+    pub(crate) tagged: Vec<String>,
+    pub(crate) access: Access,
     /// Earlier questions and answers of this chat (a local model has no memory of them).
     pub(crate) history: Vec<(String, String)>,
     /// The Claude Code / OpenCode conversation to continue.
@@ -277,10 +429,28 @@ pub(crate) struct Ask {
 pub(crate) struct Running {
     pub(crate) rx: Receiver<Event>,
     child: Arc<Mutex<Option<Child>>>,
+    /// Claude Code's input, open while it runs: permission answers go there.
+    input: Arc<Mutex<Option<ChildStdin>>>,
     stop: Arc<AtomicBool>,
 }
 
 impl Running {
+    /// Answer Claude Code's permission request `id` (`Event::Permission`).
+    pub(crate) fn answer(&self, id: &str, allow: bool, input: &Value) {
+        let response = if allow {
+            json!({"behavior": "allow", "updatedInput": input})
+        } else {
+            json!({"behavior": "deny", "message": "The user said no."})
+        };
+        let line = json!({"type": "control_response", "response":
+            {"subtype": "success", "request_id": id, "response": response}});
+        if let Ok(mut i) = self.input.lock()
+            && let Some(i) = i.as_mut()
+        {
+            let _ = writeln!(i, "{line}").and_then(|_| i.flush());
+        }
+    }
+
     pub(crate) fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Ok(mut c) = self.child.lock()
@@ -299,6 +469,7 @@ impl Running {
         Self {
             rx,
             child: Arc::default(),
+            input: Arc::default(),
             stop: Arc::default(),
         }
     }
@@ -314,10 +485,12 @@ impl Drop for Running {
 pub(crate) fn ask(a: Ask, wake: impl Fn() + Send + Sync + 'static) -> Running {
     let (tx, rx) = channel();
     let child = Arc::new(Mutex::new(None));
+    let input = Arc::new(Mutex::new(None));
     let stop = Arc::new(AtomicBool::new(false));
     let running = Running {
         rx,
         child: child.clone(),
+        input: input.clone(),
         stop: stop.clone(),
     };
     let wake = Arc::new(wake);
@@ -332,7 +505,7 @@ pub(crate) fn ask(a: Ask, wake: impl Fn() + Send + Sync + 'static) -> Running {
     let work = move || {
         let result = match a.provider {
             Provider::Local => ask_ollama(&a, &send, &stop),
-            Provider::Claude | Provider::OpenCode => ask_agent(&a, &send, &child),
+            Provider::Claude | Provider::OpenCode => ask_agent(&a, &send, &child, &input),
         };
         if stop.load(Ordering::Relaxed) {
             send(Event::Failed("Stopped".into()));
@@ -356,7 +529,7 @@ pub(crate) fn ask(a: Ask, wake: impl Fn() + Send + Sync + 'static) -> Running {
 fn prompt(a: &Ask, with_system: bool) -> String {
     let mut p = String::new();
     if with_system {
-        p.push_str(SYSTEM);
+        p.push_str(&system(a.access));
         p.push_str(&format!(
             "\n\nThe vault is the folder `{}`, not the current folder: pass it as `path` to glob \
              and grep, and read files by their full path in it.\n\n",
@@ -373,36 +546,98 @@ fn prompt(a: &Ask, with_system: bool) -> String {
             names.join(", ")
         ));
     }
+    if !a.tagged.is_empty() {
+        let names: Vec<String> = a.tagged.iter().map(|n| format!("`{n}`")).collect();
+        p.push_str(&format!(
+            "(Tagged with @, read these first: {}.)\n\n",
+            names.join(", ")
+        ));
+    }
     p.push_str(&a.question);
     p
+}
+
+/// The `@query` being typed right before byte `at`: where its `@` is. The `@` starts the text
+/// or follows a space, and the query has no spaces (it is a search, the pick fills in the path).
+pub(crate) fn mention_query(text: &str, at: usize) -> Option<usize> {
+    let before = text.get(..at)?;
+    let i = before.rfind('@')?;
+    let starts = before[..i]
+        .chars()
+        .next_back()
+        .is_none_or(char::is_whitespace);
+    (starts && !before[i + 1..].contains(char::is_whitespace)).then_some(i)
+}
+
+/// The vault's files tagged in `question` as `@<path relative to the vault>`.
+pub(crate) fn tagged_files(vault: &Path, question: &str) -> Vec<String> {
+    if !question.contains('@') {
+        return vec![];
+    }
+    let mut out: Vec<String> = crate::vault::vault_files(vault)
+        .iter()
+        .filter_map(|f| f.strip_prefix(vault).ok())
+        .map(|f| f.to_string_lossy().into_owned())
+        .filter(|rel| question.contains(&format!("@{rel}")))
+        .collect();
+    out.sort();
+    out
 }
 
 /// Flags for `claude -p`: streamed JSON, only the read-only tools (Read, Glob, Grep), nothing
 /// else allowed (`dontAsk` turns every other request into a no), and no settings, hooks or MCP
 /// servers from the vault folder itself.
-pub(crate) fn claude_args(model: &str, session: Option<&str>) -> Vec<String> {
+pub(crate) fn claude_args(model: &str, session: Option<&str>, access: Access) -> Vec<String> {
     let mut args: Vec<String> = [
         "-p",
+        "--input-format",
+        "stream-json",
         "--output-format",
         "stream-json",
         "--verbose",
         "--include-partial-messages",
-        "--tools",
-        "Read,Glob,Grep",
-        "--allowedTools",
-        "Read,Glob,Grep",
         "--disallowedTools",
         "mcp__*",
-        "--permission-mode",
-        "dontAsk",
         "--setting-sources",
         "user",
         "--strict-mcp-config",
-        "--append-system-prompt",
-        SYSTEM,
     ]
     .map(String::from)
     .to_vec();
+    // `acceptEdits` approves edits inside the working folder (the vault), but also file commands
+    // there (`rm`, `mv`): only where there is no Bash. Ask allows edits by rule instead.
+    let mode: &[&str] = match access {
+        Access::Read => &[
+            "--tools",
+            "Read,Glob,Grep",
+            "--allowedTools",
+            "Read,Glob,Grep",
+            "--permission-mode",
+            "dontAsk",
+        ],
+        Access::Edit => &[
+            "--tools",
+            "Read,Glob,Grep,Edit,Write",
+            "--allowedTools",
+            "Read,Glob,Grep",
+            "--permission-mode",
+            "acceptEdits",
+            "--permission-prompts",
+            "none",
+        ],
+        // the rest asks Notefy: `control_request`s on stdout, answered on stdin
+        Access::Ask => &[
+            "--permission-mode",
+            "manual",
+            "--allowedTools",
+            "Edit(./**),Write(./**)",
+            "--permission-prompt-tool",
+            "stdio",
+        ],
+        Access::Yolo => &["--permission-mode", "bypassPermissions"],
+    };
+    args.extend(mode.iter().map(|m| m.to_string()));
+    args.extend(["--append-system-prompt".into(), system(access)]);
     if !model.is_empty() {
         args.extend(["--model".into(), model.into()]);
     }
@@ -417,7 +652,7 @@ pub(crate) fn claude_args(model: &str, session: Option<&str>) -> Vec<String> {
 /// OpenCode's settings for the companion: its own agent, `notefy`, that may only read, search
 /// and list, and only inside the vault (a `.env` file excepted). The agent's rules come after
 /// the user's own OpenCode settings, so those can't widen it.
-pub(crate) fn opencode_config(vault: &Path) -> String {
+pub(crate) fn opencode_config(vault: &Path, access: Access) -> String {
     let v = vault.to_string_lossy();
     let mut inside = serde_json::Map::new();
     inside.insert("*".into(), "deny".into());
@@ -429,30 +664,49 @@ pub(crate) fn opencode_config(vault: &Path) -> String {
             "allow".into(),
         );
     }
-    let read_only = serde_json::json!({
-        "*": "deny",
-        "read": {"*": "allow", "*.env": "deny", "*.env.*": "deny"},
-        "glob": "allow",
-        "grep": "allow",
-        "list": "allow",
-        "edit": "deny",
-        "write": "deny",
-        "patch": "deny",
-        "bash": "deny",
-        "webfetch": "deny",
-        "websearch": "deny",
-        "codesearch": "deny",
-        "task": "deny",
-        "todowrite": "deny",
-        "skill": "deny",
-        "external_directory": inside,
-    });
-    serde_json::json!({
-        "permission": read_only,
+    let edit = if access == Access::Read {
+        "deny"
+    } else {
+        "allow"
+    };
+    // `opencode run` refuses whatever would ask (it can't show a prompt): in Ask mode
+    // only these commands run. shortcut: no Allow card for OpenCode, upgrade via `opencode acp`
+    let bash = match access {
+        Access::Ask => json!({
+            "*": "ask", "ls*": "allow", "pwd": "allow", "wc *": "allow",
+            "head *": "allow", "tail *": "allow", "cat *": "allow",
+        }),
+        _ => json!("deny"),
+    };
+    let fetch = if access == Access::Ask { "ask" } else { "deny" };
+    let permission = if access == Access::Yolo {
+        json!({"*": "allow", "external_directory": {"*": "allow"}})
+    } else {
+        json!({
+            "*": "deny",
+            "read": {"*": "allow", "*.env": "deny", "*.env.*": "deny"},
+            "glob": "allow",
+            "grep": "allow",
+            "list": "allow",
+            "edit": edit,
+            "write": edit,
+            "patch": edit,
+            "bash": bash,
+            "webfetch": fetch,
+            "websearch": fetch,
+            "codesearch": "deny",
+            "task": "deny",
+            "todowrite": "deny",
+            "skill": "deny",
+            "external_directory": inside,
+        })
+    };
+    json!({
+        "permission": permission,
         "agent": {"notefy": {
-            "description": "Notefy's AI companion: reads the notes vault, changes nothing",
+            "description": format!("Notefy's AI companion: {}", access.about()),
             "mode": "primary",
-            "permission": read_only,
+            "permission": permission,
         }},
     })
     .to_string()
@@ -466,7 +720,7 @@ pub(crate) fn opencode_dir() -> PathBuf {
 
 /// Flags for `opencode run` (the question goes in on stdin). Without `--auto` it also refuses
 /// whatever would need an approval.
-pub(crate) fn opencode_args(model: &str, session: Option<&str>) -> Vec<String> {
+pub(crate) fn opencode_args(model: &str, session: Option<&str>, access: Access) -> Vec<String> {
     let mut args = vec![
         "run".to_string(),
         "--format".into(),
@@ -476,6 +730,9 @@ pub(crate) fn opencode_args(model: &str, session: Option<&str>) -> Vec<String> {
         "--agent".into(),
         "notefy".into(),
     ];
+    if access == Access::Yolo {
+        args.push("--auto".into());
+    }
     if !model.is_empty() {
         args.extend(["--model".into(), model.into()]);
     }
@@ -490,10 +747,18 @@ fn ask_agent(
     a: &Ask,
     send: &impl Fn(Event) -> bool,
     slot: &Arc<Mutex<Option<Child>>>,
+    input: &Arc<Mutex<Option<ChildStdin>>>,
 ) -> Result<(), String> {
+    let claude = a.provider == Provider::Claude;
     let (name, args) = match a.provider {
-        Provider::Claude => ("claude", claude_args(&a.model, a.session.as_deref())),
-        _ => ("opencode", opencode_args(&a.model, a.session.as_deref())),
+        Provider::Claude => (
+            "claude",
+            claude_args(&a.model, a.session.as_deref(), a.access),
+        ),
+        _ => (
+            "opencode",
+            opencode_args(&a.model, a.session.as_deref(), a.access),
+        ),
     };
     update_pdf_texts(&a.vault, |n| {
         send(Event::Activity(format!("Reading {n} new PDFs")));
@@ -513,8 +778,11 @@ fn ask_agent(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if a.provider == Provider::OpenCode {
-        cmd.env("OPENCODE_CONFIG_CONTENT", opencode_config(&a.vault))
-            .env("OPENCODE_DISABLE_PROJECT_CONFIG", "1");
+        cmd.env(
+            "OPENCODE_CONFIG_CONTENT",
+            opencode_config(&a.vault, a.access),
+        )
+        .env("OPENCODE_DISABLE_PROJECT_CONFIG", "1");
     }
     let mut child = cmd.spawn().map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => a.provider.missing().to_string(),
@@ -528,8 +796,16 @@ fn ask_agent(
     // OpenCode can't be given instructions apart from the message, so its first one carries them
     let with_system = a.provider == Provider::OpenCode && a.session.is_none();
     if let Some(mut s) = stdin.take() {
-        let _ = s.write_all(prompt(a, with_system).as_bytes());
-    } // closed here, so it starts
+        if claude {
+            // one message as stream-json; the input stays open for permission answers
+            let msg = json!({"type": "user", "message":
+                {"role": "user", "content": prompt(a, with_system)}});
+            let _ = writeln!(s, "{msg}").and_then(|_| s.flush());
+            *input.lock().map_err(|_| "stopped")? = Some(s);
+        } else {
+            let _ = s.write_all(prompt(a, with_system).as_bytes());
+        } // closed here, so it starts
+    }
     let errors = thread::spawn(move || {
         let mut s = String::new();
         if let Some(mut e) = stderr {
@@ -548,6 +824,10 @@ fn ask_agent(
             for e in events {
                 finished |= matches!(e, Event::Done(_));
                 failed |= matches!(e, Event::Failed(_));
+                if finished || failed {
+                    // its input closed: Claude Code ends once it has answered
+                    input.lock().map_err(|_| "stopped")?.take();
+                }
                 if !send(e) {
                     return Ok(());
                 }
@@ -607,6 +887,13 @@ fn activity(tool: &str, input: &Value, vault: &Path) -> String {
             }
         }
         "grep" => format!("Searched for \"{}\"", field(&["pattern"])),
+        "edit" | "write" | "multiedit" | "patch" => {
+            format!(
+                "Changed {}",
+                short(&field(&["file_path", "filePath"]), vault)
+            )
+        }
+        "bash" | "shell" => format!("Ran `{}`", field(&["command"])),
         other => format!("Used {other}"),
     }
 }
@@ -619,6 +906,20 @@ pub(crate) fn parse_claude(line: &str, vault: &Path) -> Vec<Event> {
     let s = |v: &Value| v.as_str().unwrap_or("").to_string();
     match v["type"].as_str() {
         Some("system") if v["subtype"] == "init" => vec![Event::Session(s(&v["session_id"]))],
+        Some("control_request") if v["request"]["subtype"] == "can_use_tool" => {
+            let r = &v["request"];
+            let tool = s(&r["tool_name"]);
+            let detail = match r["input"]["command"].as_str() {
+                Some(cmd) => cmd.to_string(),
+                None => activity(&tool, &r["input"], vault),
+            };
+            vec![Event::Permission {
+                id: s(&v["request_id"]),
+                tool,
+                detail,
+                input: r["input"].clone(),
+            }]
+        }
         Some("stream_event") => {
             let e = &v["event"];
             match e["type"].as_str() {
@@ -786,6 +1087,7 @@ fn ask_ollama(a: &Ask, send: &impl Fn(Event) -> bool, stop: &AtomicBool) -> Resu
         .open_note
         .iter()
         .chain(&a.open_pdfs)
+        .chain(&a.tagged)
         .map(|s| s.as_str())
         .collect();
     let (context, used) = pick_context(&a.question, &open, &sources, BUDGET);
@@ -794,8 +1096,8 @@ fn ask_ollama(a: &Ask, send: &impl Fn(Event) -> bool, stop: &AtomicBool) -> Resu
     }
     let mut messages = vec![json!({
         "role": "system",
-        "content": format!("{SYSTEM}\n\nYou can't open files yourself: Notefy gives you the vault's \
-            files that matter below.\n\n{}\n\n{context}", file_list(&a.vault)),
+        "content": format!("{}\n\nYou can't open files yourself: Notefy gives you the vault's \
+            files that matter below.\n\n{}\n\n{context}", system(Access::Read), file_list(&a.vault)),
     })];
     for (q, answer) in &a.history {
         messages.push(json!({"role": "user", "content": q}));
@@ -1057,31 +1359,112 @@ mod tests {
         let s = Settings {
             provider: Provider::OpenCode,
             model: "anthropic/claude-sonnet-5".into(),
+            access: Access::Ask,
         };
         assert_eq!(Settings::parse(&s.format()), s);
         assert_eq!(Settings::parse("provider = nope\n"), Settings::default());
     }
 
     #[test]
-    fn claude_is_read_only() {
-        let a = claude_args("", None);
-        let after = |flag: &str| a[a.iter().position(|x| x == flag).unwrap() + 1].clone();
-        assert_eq!(after("--tools"), "Read,Glob,Grep");
-        assert_eq!(after("--allowedTools"), "Read,Glob,Grep");
-        assert_eq!(after("--permission-mode"), "dontAsk");
-        assert_eq!(after("--setting-sources"), "user");
-        assert!(a.contains(&"--strict-mcp-config".into()));
-        for writer in ["Edit", "Write", "Bash"] {
-            assert!(!after("--tools").contains(writer));
+    fn claude_modes() {
+        let after = |a: &[String], flag: &str| {
+            a.iter()
+                .position(|x| x == flag)
+                .map(|i| a[i + 1].clone())
+                .unwrap_or_default()
+        };
+        // every mode: no MCP servers, no project settings, the mode's rules
+        for m in Access::ALL {
+            let a = claude_args("", None, m);
+            assert_eq!(after(&a, "--setting-sources"), "user");
+            assert_eq!(after(&a, "--disallowedTools"), "mcp__*");
+            assert!(a.contains(&"--strict-mcp-config".into()));
+            assert_eq!(after(&a, "--input-format"), "stream-json");
+            assert!(after(&a, "--append-system-prompt").contains(m.rules()));
         }
+        // read: reading tools only
+        let a = claude_args("", None, Access::Read);
+        assert_eq!(after(&a, "--tools"), "Read,Glob,Grep");
+        assert_eq!(after(&a, "--permission-mode"), "dontAsk");
+        // edit: notes in the vault (acceptEdits = the working folder), nothing to run, no prompt
+        let a = claude_args("", None, Access::Edit);
+        assert_eq!(after(&a, "--tools"), "Read,Glob,Grep,Edit,Write");
+        assert_eq!(after(&a, "--permission-mode"), "acceptEdits");
+        assert_eq!(after(&a, "--permission-prompts"), "none");
+        // ask: edits in the vault by rule, the rest comes to Notefy (not acceptEdits: it runs
+        // `rm` without asking)
+        let a = claude_args("", None, Access::Ask);
+        assert_eq!(after(&a, "--permission-prompt-tool"), "stdio");
+        assert_eq!(after(&a, "--permission-mode"), "manual");
+        assert_eq!(after(&a, "--allowedTools"), "Edit(./**),Write(./**)");
+        // only YOLO skips permissions
+        for m in [Access::Read, Access::Edit, Access::Ask] {
+            assert!(!claude_args("", None, m).contains(&"bypassPermissions".into()));
+        }
+        let a = claude_args("", None, Access::Yolo);
+        assert_eq!(after(&a, "--permission-mode"), "bypassPermissions");
         assert!(!a.contains(&"--model".into()) && !a.contains(&"--resume".into()));
-        let a = claude_args("sonnet", Some("abc"));
+        let a = claude_args("sonnet", Some("abc"), Access::Read);
         assert!(a.ends_with(&["--model", "sonnet", "--resume", "abc"].map(String::from)));
+    }
+
+    /// Real Claude Code: Ask mode's request reaches Notefy and Allow lets it run.
+    /// `cargo test -- --ignored ask_mode_with_claude` (signed in, uses a little of the plan).
+    #[test]
+    #[ignore]
+    fn ask_mode_with_claude() {
+        let v = temp("ask-real");
+        fs::write(v.join("old.txt"), "x").unwrap();
+        let run = ask(
+            Ask {
+                provider: Provider::Claude,
+                model: "haiku".into(),
+                vault: v.clone(),
+                question: "Run exactly this shell command once: rm old.txt".into(),
+                open_note: None,
+                open_pdfs: vec![],
+                tagged: vec![],
+                access: Access::Ask,
+                history: vec![],
+                session: None,
+            },
+            || {},
+        );
+        let mut asked = false;
+        while let Ok(e) = run.rx.recv_timeout(Duration::from_secs(120)) {
+            match e {
+                Event::Permission { id, input, .. } => {
+                    asked = true;
+                    run.answer(&id, true, &input);
+                }
+                Event::Done(_) | Event::Failed(_) => break,
+                _ => {}
+            }
+        }
+        assert!(asked, "no permission request came");
+        assert!(!v.join("old.txt").exists());
+        let _ = fs::remove_dir_all(&v);
+    }
+
+    #[test]
+    fn claude_permission_request() {
+        let line = r#"{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"rm a.md"}}}"#;
+        assert_eq!(
+            parse_claude(line, Path::new("/n")),
+            vec![Event::Permission {
+                id: "r1".into(),
+                tool: "Bash".into(),
+                detail: "rm a.md".into(),
+                input: json!({"command": "rm a.md"}),
+            }]
+        );
     }
 
     #[test]
     fn opencode_is_read_only() {
-        let v: Value = serde_json::from_str(&opencode_config(Path::new("/home/u/notes"))).unwrap();
+        let v: Value =
+            serde_json::from_str(&opencode_config(Path::new("/home/u/notes"), Access::Read))
+                .unwrap();
         for p in [&v["permission"], &v["agent"]["notefy"]["permission"]] {
             for k in [
                 "*", "edit", "write", "patch", "bash", "webfetch", "task", "skill",
@@ -1094,7 +1477,21 @@ mod tests {
             assert_eq!(outside["*"], "deny");
             assert_eq!(outside["/home/u/notes/*"], "allow");
         }
-        let a = opencode_args("", Some("ses_1"));
+        // edit: notes in the vault, no commands; ask: only the harmless ones; yolo: anything
+        let cfg = |m| serde_json::from_str::<Value>(&opencode_config(Path::new("/n"), m)).unwrap();
+        let p = &cfg(Access::Edit)["agent"]["notefy"]["permission"];
+        assert_eq!((&p["edit"], &p["bash"]), (&json!("allow"), &json!("deny")));
+        assert_eq!(p["external_directory"]["*"], "deny");
+        let p = &cfg(Access::Ask)["agent"]["notefy"]["permission"];
+        assert_eq!(
+            (&p["bash"]["*"], &p["bash"]["cat *"]),
+            (&json!("ask"), &json!("allow"))
+        );
+        assert_eq!(p["external_directory"]["*"], "deny");
+        assert_eq!(cfg(Access::Yolo)["permission"]["*"], "allow");
+        assert!(opencode_args("", None, Access::Yolo).contains(&"--auto".into()));
+
+        let a = opencode_args("", Some("ses_1"), Access::Ask);
         assert_eq!(
             a[..6],
             [
@@ -1157,10 +1554,10 @@ mod tests {
                 Event::Activity("Read Source/Book.pdf".into())
             ]
         );
-        let edit = r#"{"type":"tool_use","sessionID":"ses_a","part":{"tool":"edit","state":{"status":"error","input":{}}}}"#;
+        let edit = r#"{"type":"tool_use","sessionID":"ses_a","part":{"tool":"edit","state":{"status":"error","input":{"filePath":"/n/A.md"}}}}"#;
         assert_eq!(
             parse_opencode(edit, v)[1],
-            Event::Activity("Used edit (refused)".into())
+            Event::Activity("Changed A.md (refused)".into())
         );
         let text = r#"{"type":"text","sessionID":"ses_a","part":{"type":"text","text":"Hello"}}"#;
         assert_eq!(
@@ -1172,6 +1569,42 @@ mod tests {
             parse_opencode(err, v)[1],
             Event::Failed("No provider".into())
         );
+    }
+
+    #[test]
+    fn models_are_named() {
+        assert_eq!(
+            model_info(Provider::Claude, "opus"),
+            (
+                "Opus".into(),
+                String::new(),
+                Some("For complex work and everyday tasks")
+            )
+        );
+        assert_eq!(
+            model_info(Provider::OpenCode, "opencode/big-pickle"),
+            ("big-pickle".into(), "opencode".into(), None)
+        );
+    }
+
+    #[test]
+    fn mentions_are_found_and_tagged() {
+        assert_eq!(mention_query("@new", 4), Some(0));
+        assert_eq!(mention_query("sum up @Phy", 11), Some(7));
+        assert_eq!(mention_query("sum up @", 8), Some(7));
+        assert_eq!(mention_query("mail a@b", 8), None); // not after a space
+        assert_eq!(mention_query("@done now", 9), None); // finished: a space after it
+        assert_eq!(mention_query("no tag", 6), None);
+        let v = temp("tagged");
+        fs::create_dir_all(v.join("Physics")).unwrap();
+        fs::write(v.join("Physics/Newton laws.md"), "F = ma").unwrap();
+        fs::write(v.join("Other.md"), "").unwrap();
+        assert_eq!(
+            tagged_files(&v, "compare @Physics/Newton laws.md with my notes"),
+            ["Physics/Newton laws.md"]
+        );
+        assert!(tagged_files(&v, "nothing tagged").is_empty());
+        let _ = fs::remove_dir_all(&v);
     }
 
     #[test]
@@ -1283,12 +1716,15 @@ mod tests {
             question: "Sum up this PDF".into(),
             open_note: Some("Physics/Newton.md".into()),
             open_pdfs: vec!["Source/Syllabus.pdf".into()],
+            tagged: vec!["Physics/Laws.md".into()],
+            access: Access::Read,
             history: vec![],
             session: None,
         };
         let p = prompt(&a, false);
         assert!(p.contains("`Physics/Newton.md`"));
         assert!(p.contains("Open beside it: `Source/Syllabus.pdf`"));
+        assert!(p.contains("read these first: `Physics/Laws.md`"));
         assert!(p.ends_with("Sum up this PDF"));
     }
 }

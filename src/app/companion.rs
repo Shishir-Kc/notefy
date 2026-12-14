@@ -1,12 +1,13 @@
 //! "Your AI Companion", in a tab of its own: a chat with a local model, Claude (Claude Code) or
-//! OpenCode about the whole vault. The AI reads, never writes; an answer becomes a note only
-//! when "Save as note" is clicked. The engine is `crate::companion`.
+//! OpenCode about the whole vault. What it may do is the mode (`Access`: read only, edit notes,
+//! ask first with Allow / Deny cards, YOLO); "Save as note" turns an answer into a note. The
+//! engine is `crate::companion`.
 
 use super::pdf_pane::Pane;
-use super::widgets::{ICON_BTN, icon_button};
+use super::widgets::icon_button;
 use super::*;
 use crate::{
-    companion::{self, Ask, Event, Found, Provider, Running, Settings},
+    companion::{self, Access, Ask, Event, Found, Provider, Running, Settings},
     icon,
 };
 use eframe::egui::{Align, Layout, RichText, TextEdit, vec2};
@@ -24,6 +25,18 @@ pub(crate) struct Companion {
     /// The Claude Code / OpenCode conversation the chat continues.
     session: Option<String>,
     scroll_down: bool,
+    /// "Good afternoon", over an empty chat.
+    greeting: String,
+    /// `@` suggestions: the files matching what follows the `@`.
+    mention: Vec<PathBuf>,
+    /// The highlighted suggestion.
+    mention_sel: usize,
+    /// The `@query` being typed, as bytes of `input` (what a pick replaces).
+    mention_span: Option<(usize, usize)>,
+    /// The query the suggestions are for.
+    mention_q: Option<String>,
+    /// The `@` whose suggestions Esc closed.
+    mention_dismissed: Option<usize>,
 }
 
 /// A question and its answer.
@@ -36,6 +49,19 @@ struct Turn {
     error: Option<String>,
     done: bool,
     by: Option<Provider>,
+    /// What Claude Code asked to do (Ask mode), in order.
+    requests: Vec<Request>,
+}
+
+/// A permission request shown as an Allow / Deny card.
+struct Request {
+    id: String,
+    tool: String,
+    /// The command, or what it would change.
+    detail: String,
+    input: serde_json::Value,
+    /// `None` until answered.
+    allowed: Option<bool>,
 }
 
 impl Default for Companion {
@@ -49,6 +75,12 @@ impl Default for Companion {
             running: None,
             session: None,
             scroll_down: false,
+            greeting: companion::greeting(),
+            mention: vec![],
+            mention_sel: 0,
+            mention_span: None,
+            mention_q: None,
+            mention_dismissed: None,
         }
     }
 }
@@ -62,6 +94,12 @@ enum Action {
     Save(usize),
     Copy(usize),
     Recheck,
+    /// An `@` suggestion was clicked.
+    Tag(usize),
+    /// A new mode was picked.
+    Mode(Access),
+    /// Request `.0` of the running turn was allowed (`true`) or denied.
+    Answer(usize, bool),
     /// A link in an answer was clicked.
     Link(crate::live::LinkHit),
 }
@@ -97,6 +135,18 @@ impl Companion {
                 }
                 Event::Activity(a) => turn.activity.push(a),
                 Event::Session(s) => self.session = Some(s),
+                Event::Permission {
+                    id,
+                    tool,
+                    detail,
+                    input,
+                } => turn.requests.push(Request {
+                    id,
+                    tool,
+                    detail,
+                    input,
+                    allowed: None,
+                }),
                 Event::Done(all) => {
                     if turn.answer.trim().is_empty()
                         && let Some(all) = all
@@ -123,6 +173,14 @@ impl Companion {
         if !models.contains(&self.settings.model) {
             self.settings.model = models.first().cloned().unwrap_or_default();
             self.settings.save();
+        }
+    }
+
+    /// The mode in force: a local model only reads.
+    fn access(&self) -> Access {
+        match self.settings.provider {
+            Provider::Local => Access::Read,
+            _ => self.settings.access,
         }
     }
 
@@ -174,130 +232,92 @@ impl Notefy {
         let area = ui.available_rect_before_wrap().shrink2(margin);
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(area));
         let salt = |name: &str| format!("{name}{}", if beside { "-beside" } else { "" });
+        // before the input is drawn: the `@` popup takes Enter, arrows and Esc
+        let input_id = egui::Id::unique(salt("companion-input"));
+        let tagging = self.companion_mentions(ui.ctx(), input_id);
+        let vault = self.vault.clone();
         let c = &mut self.companion;
 
-        // header: title and what it can see; who answers, with which model, and a new chat
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.label(
-                    RichText::new("AI Companion")
-                        .size(if beside { 16.0 } else { 18.0 })
-                        .strong()
-                        .color(p.text),
-                );
-                ui.label(
-                    RichText::new(format!("{}  Reads your vault, changes nothing", icon::LOCK))
-                        .small()
-                        .color(p.muted),
-                );
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        // a new chat, once there is one to leave
+        if !c.chat.is_empty() {
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                 if icon_button(ui, icon::ADD, "New chat", false).clicked() {
                     action = Some(Action::NewChat);
                 }
-                if !beside {
-                    model_combo(ui, c, &salt("companion-model"), 180.0);
-                    provider_combo(ui, c, &salt("companion-provider"), 180.0, &mut action);
-                }
-            });
-        });
-        if beside {
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                let w = ((ui.available_width() - 16.0) / 2.0).max(80.0);
-                provider_combo(ui, c, &salt("companion-provider"), w, &mut action);
-                model_combo(ui, c, &salt("companion-model"), w);
             });
         }
 
-        // the provider isn't installed or running
-        if let Some(f) = &c.found
-            && !f.has(c.settings.provider)
-        {
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(c.settings.provider.missing()).color(p.task[1]));
-                if ui.small_button("Check again").clicked() {
-                    action = Some(Action::Recheck);
-                }
+        // the chat and the composer share one centered column
+        let col = ui.available_width().min(760.0);
+        let pad = (ui.available_width() - col) / 2.0;
+        let composer_h = 150.0;
+        if c.chat.is_empty() {
+            // a greeting above the composer, a little above the middle
+            let room = ui.available_height() - composer_h - 60.0;
+            ui.add_space((room * 0.4).max(0.0));
+            ui.vertical_centered(|ui| {
+                ui.label(
+                    RichText::new(&c.greeting)
+                        .size(if beside { 22.0 } else { 30.0 })
+                        .color(p.text),
+                );
             });
-        }
-        ui.add_space(8.0);
-
-        // the chat, the input under it
-        let input_h = 96.0;
-        let chat_h = (ui.available_height() - input_h - 12.0).max(80.0);
-        egui::ScrollArea::vertical()
-            .id_salt(salt("companion-chat"))
-            .max_height(chat_h)
-            .min_scrolled_height(chat_h)
-            .auto_shrink(false)
-            .stick_to_bottom(true)
-            .show(&mut ui, |ui| {
-                if c.chat.is_empty() {
-                    ui.add_space(24.0);
-                    ui.label(
-                        RichText::new(
-                            "Ask about anything in your notes, spaces, canvases and PDFs.\n\
-                             For example: \"Summarize what I wrote about Newton's laws\" or \
-                             \"Which chapters of my PDFs cover search algorithms?\"",
-                        )
-                        .color(p.muted),
-                    );
-                }
-                let last = c.chat.len().saturating_sub(1);
-                for (i, t) in c.chat.iter().enumerate() {
-                    let live = i == last && c.running.is_some();
-                    turn_ui(ui, p, &theme, t, i, live, &mut action);
-                }
-                if c.scroll_down {
-                    ui.scroll_to_cursor(Some(Align::BOTTOM));
-                    c.scroll_down = false;
-                }
-            });
-        ui.add_space(8.0);
-
-        egui::Frame::new()
-            .fill(p.panel)
-            .stroke(egui::Stroke::new(1.0, p.surface))
-            .corner_radius(8.0)
-            .inner_margin(Margin::symmetric(10, 8))
-            .show(&mut ui, |ui| {
-                ui.horizontal(|ui| {
-                    let w = ui.available_width() - ICON_BTN - 8.0;
-                    let field = TextEdit::multiline(&mut c.input)
-                        .hint_text("Ask about your notes and PDFs…")
-                        .frame(egui::Frame::NONE)
-                        .desired_rows(3)
-                        .desired_width(w);
-                    let r = ui.add_sized(vec2(w, input_h - 24.0), field);
-                    let enter = r.has_focus()
-                        && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
-                    if enter && !c.busy() {
-                        // the newline Enter typed
-                        if c.input.ends_with('\n') {
-                            c.input.pop();
-                        }
-                        action = Some(Action::Send);
-                    }
-                    ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
-                        if c.busy() {
-                            if icon_button(ui, icon::STOP, "Stop", false).clicked() {
-                                action = Some(Action::Stop);
+            ui.add_space(20.0);
+        } else {
+            let chat_h = (ui.available_height() - composer_h).max(80.0);
+            egui::ScrollArea::vertical()
+                .id_salt(salt("companion-chat"))
+                .max_height(chat_h)
+                .min_scrolled_height(chat_h)
+                .auto_shrink(false)
+                .stick_to_bottom(true)
+                .show(&mut ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add_space(pad);
+                        ui.vertical(|ui| {
+                            ui.set_width(col);
+                            let last = c.chat.len() - 1;
+                            for (i, t) in c.chat.iter().enumerate() {
+                                let live = i == last && c.running.is_some();
+                                turn_ui(ui, p, &theme, t, i, live, &mut action);
                             }
-                        } else if icon_button(
-                            ui,
-                            icon::PLAY,
-                            "Send (Enter, Shift+Enter for a new line)",
-                            false,
-                        )
-                        .clicked()
-                        {
-                            action = Some(Action::Send);
+                        });
+                    });
+                    if c.scroll_down {
+                        ui.scroll_to_cursor(Some(Align::BOTTOM));
+                        c.scroll_down = false;
+                    }
+                });
+            ui.add_space(8.0);
+        }
+
+        ui.horizontal(|ui| {
+            ui.add_space(pad);
+            ui.vertical(|ui| {
+                ui.set_width(col);
+                // the provider isn't installed or running
+                if let Some(f) = &c.found
+                    && !f.has(c.settings.provider)
+                {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(c.settings.provider.missing()).color(p.task[1]));
+                        if ui.small_button("Check again").clicked() {
+                            action = Some(Action::Recheck);
                         }
+                    });
+                    ui.add_space(6.0);
+                }
+                composer(ui, p, c, input_id, tagging, &vault, &mut action);
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    provider_menu(ui, p, c, &mut action);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        mode_menu(ui, p, c, &mut action);
+                        model_menu(ui, p, c);
                     });
                 });
             });
+        });
 
         match action {
             Some(Action::Send) => self.companion_send(ui.ctx()),
@@ -311,6 +331,7 @@ impl Notefy {
                 self.companion.settings = Settings {
                     provider: pr,
                     model: String::new(),
+                    access: self.companion.settings.access,
                 };
                 self.companion.settings.save();
                 self.companion.fit_model();
@@ -328,6 +349,22 @@ impl Notefy {
                 self.companion.detect(ui.ctx());
             }
             Some(Action::Link(hit)) => self.companion_link(ui.ctx(), hit),
+            Some(Action::Tag(i)) => self.companion_tag(ui.ctx(), input_id, i),
+            Some(Action::Mode(m)) => {
+                self.companion.settings.access = m;
+                self.companion.settings.save();
+            }
+            Some(Action::Answer(j, allow)) => {
+                let c = &mut self.companion;
+                if let (Some(run), Some(r)) = (
+                    &c.running,
+                    c.chat.last_mut().and_then(|t| t.requests.get_mut(j)),
+                ) && r.allowed.is_none()
+                {
+                    run.answer(&r.id, allow, &r.input);
+                    r.allowed = Some(allow);
+                }
+            }
             None => {}
         }
     }
@@ -337,6 +374,7 @@ impl Notefy {
         c.running = None; // stops it
         c.chat.clear();
         c.session = None;
+        c.greeting = companion::greeting();
     }
 
     fn companion_send(&mut self, ctx: &egui::Context) {
@@ -358,6 +396,7 @@ impl Notefy {
             .filter_map(|p| p.strip_prefix(&self.vault).ok())
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
+        let tagged = companion::tagged_files(&self.vault, &question);
         let c = &mut self.companion;
         let history = c
             .chat
@@ -372,6 +411,8 @@ impl Notefy {
             question: question.clone(),
             open_note,
             open_pdfs,
+            tagged,
+            access: c.access(),
             history,
             session: c.session.clone(),
         };
@@ -384,6 +425,97 @@ impl Notefy {
         });
         c.input.clear();
         c.scroll_down = true;
+    }
+
+    /// The `@query` before the cursor: find its files, and take the popup's keys (before the
+    /// input is drawn, so Enter picks instead of sending). Returns whether the popup shows.
+    fn companion_mentions(&mut self, ctx: &egui::Context, id: egui::Id) -> bool {
+        let c = &mut self.companion;
+        let focused = ctx.memory(|m| m.has_focus(id) || m.had_focus_last_frame(id));
+        let query = egui::text_edit::TextEditState::load(ctx, id)
+            .and_then(|st| st.cursor.char_range())
+            .filter(|r| focused && r.primary.index == r.secondary.index)
+            .map(|r| super::editor::char_to_byte(&c.input, r.primary.index.0))
+            .and_then(|at| companion::mention_query(&c.input, at).map(|start| (start, at)));
+        if query.is_none() {
+            c.mention_dismissed = None;
+        }
+        let Some((start, at)) = query.filter(|(s, _)| c.mention_dismissed != Some(*s)) else {
+            c.mention.clear();
+            c.mention_q = None;
+            c.mention_span = None;
+            return false;
+        };
+        let q = &c.input[start + 1..at];
+        if c.mention_q.as_deref() != Some(q) {
+            let mut files = if q.is_empty() {
+                self.notes.iter().take(50).map(|n| n.path.clone()).collect()
+            } else {
+                search_notes(&self.notes, q)
+            };
+            add_pdfs(&mut files, &self.vault, q);
+            files.truncate(50);
+            c.mention = files;
+            c.mention_sel = 0;
+            c.mention_q = Some(q.to_string());
+        }
+        c.mention_span = Some((start, at));
+        let n = c.mention.len();
+        if n == 0 {
+            return false;
+        }
+        let (up, down, pick, esc) = ctx.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::NONE, Key::ArrowUp),
+                i.consume_key(egui::Modifiers::NONE, Key::ArrowDown),
+                i.consume_key(egui::Modifiers::NONE, Key::Enter)
+                    || i.consume_key(egui::Modifiers::NONE, Key::Tab),
+                i.consume_key(egui::Modifiers::NONE, Key::Escape),
+            )
+        });
+        if down {
+            c.mention_sel = (c.mention_sel + 1) % n;
+        }
+        if up {
+            c.mention_sel = (c.mention_sel + n - 1) % n;
+        }
+        if esc {
+            c.mention_dismissed = Some(start);
+            ctx.memory_mut(|m| m.request_focus(id));
+            return false;
+        }
+        if pick {
+            let sel = c.mention_sel;
+            self.companion_tag(ctx, id, sel);
+            return false;
+        }
+        true
+    }
+
+    /// Put suggestion `i` in place of the `@query`: `@<path in the vault> `, the cursor after it.
+    fn companion_tag(&mut self, ctx: &egui::Context, id: egui::Id, i: usize) {
+        let c = &mut self.companion;
+        let (Some((start, end)), Some(path)) = (c.mention_span, c.mention.get(i)) else {
+            return;
+        };
+        let rel = path.strip_prefix(&self.vault).unwrap_or(path);
+        let spaced = c.input[end..].starts_with(char::is_whitespace);
+        let tag = format!(
+            "@{}{}",
+            rel.to_string_lossy(),
+            if spaced { "" } else { " " }
+        );
+        c.input.replace_range(start..end, &tag);
+        let cursor = c.input[..start + tag.len()].chars().count();
+        let mut st = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
+        st.cursor.set_char_range(Some(egui::text::CCursorRange::one(
+            egui::text::CCursor::new(cursor),
+        )));
+        st.store(ctx, id);
+        ctx.memory_mut(|m| m.request_focus(id));
+        c.mention.clear();
+        c.mention_q = None;
+        c.mention_span = None;
     }
 
     /// "Save as note": the one way the companion's words get into the vault.
@@ -426,63 +558,388 @@ impl Notefy {
     }
 }
 
-/// The list of who answers: Ollama, Claude Code, OpenCode, marking those not found.
-fn provider_combo(
+/// The rounded box the question is typed in, with Send (or Stop) inside it, and the `@`
+/// suggestions above it while `tagging`.
+fn composer(
     ui: &mut egui::Ui,
-    c: &Companion,
-    salt: &str,
-    width: f32,
+    p: &Palette,
+    c: &mut Companion,
+    id: egui::Id,
+    tagging: bool,
+    vault: &Path,
     action: &mut Option<Action>,
 ) {
+    let frame = egui::Frame::new()
+        .fill(p.panel)
+        .stroke(egui::Stroke::new(1.0, p.surface))
+        .corner_radius(14.0)
+        .inner_margin(Margin::symmetric(14, 12))
+        .show(ui, |ui| {
+            let r = ui.add(
+                TextEdit::multiline(&mut c.input)
+                    .id(id)
+                    .hint_text("How can I help you today? (@ to tag a file)")
+                    .frame(egui::Frame::NONE)
+                    .desired_rows(2)
+                    .desired_width(f32::INFINITY),
+            );
+            let enter =
+                r.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
+            if enter && !c.busy() {
+                // the newline Enter typed
+                if c.input.ends_with('\n') {
+                    c.input.pop();
+                }
+                *action = Some(Action::Send);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let (glyph, tip, on) = if c.busy() {
+                    (icon::STOP, "Stop", true)
+                } else {
+                    (
+                        icon::ARROW_UP,
+                        "Send (Enter; Shift+Enter for a new line)",
+                        !c.input.trim().is_empty(),
+                    )
+                };
+                let (rect, resp) = ui.allocate_exact_size(vec2(30.0, 30.0), egui::Sense::click());
+                let fill = if on { p.accent } else { p.surface };
+                ui.painter().rect_filled(rect, 8.0, fill);
+                ui.painter().text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    glyph,
+                    egui::FontId::proportional(16.0),
+                    if on { p.bg } else { p.muted },
+                );
+                if on && resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if resp.on_hover_text(tip).clicked() && on {
+                    *action = Some(if c.busy() { Action::Stop } else { Action::Send });
+                }
+            });
+        });
+    if tagging {
+        mention_popup(ui, p, c, id, frame.response.rect, vault, action);
+    }
+}
+
+/// The files matching the `@query`, in a list over the composer.
+fn mention_popup(
+    ui: &egui::Ui,
+    p: &Palette,
+    c: &Companion,
+    id: egui::Id,
+    composer: egui::Rect,
+    vault: &Path,
+    action: &mut Option<Action>,
+) {
+    const ROW: f32 = 30.0;
+    let w = composer.width().min(440.0);
+    egui::Area::new(id.with("mentions"))
+        .fixed_pos(composer.left_top() - vec2(0.0, 6.0))
+        .pivot(egui::Align2::LEFT_BOTTOM)
+        .order(egui::Order::Foreground)
+        .show(ui.ctx(), |ui| {
+            egui::Frame::new()
+                .fill(p.panel)
+                .stroke(egui::Stroke::new(1.0, p.surface))
+                .corner_radius(10.0)
+                .inner_margin(Margin::same(6))
+                .show(ui, |ui| {
+                    ui.set_width(w);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    // a popup lays out in last frame's size: give the list its own height
+                    let h = (c.mention.len() as f32 * ROW).min(8.0 * ROW);
+                    egui::ScrollArea::vertical()
+                        .max_height(h)
+                        .min_scrolled_height(h)
+                        .show(ui, |ui| {
+                            for (i, path) in c.mention.iter().enumerate() {
+                                let (rect, r) = ui.allocate_exact_size(
+                                    vec2(ui.available_width(), ROW),
+                                    egui::Sense::click(),
+                                );
+                                let active = i == c.mention_sel;
+                                if active || r.hovered() {
+                                    ui.painter().rect_filled(rect, 6.0, p.surface);
+                                }
+                                if active {
+                                    r.scroll_to_me(None);
+                                }
+                                let ext = path.extension().unwrap_or_default();
+                                let glyph = match ext.to_str() {
+                                    Some("pdf") => icon::PDF,
+                                    Some("canvas") => icon::CANVAS,
+                                    _ => icon::FILE,
+                                };
+                                let name = if ext == "md" {
+                                    path.file_stem()
+                                } else {
+                                    path.file_name()
+                                }
+                                .unwrap_or_default()
+                                .to_string_lossy();
+                                let folder = path
+                                    .parent()
+                                    .and_then(|d| d.strip_prefix(vault).ok())
+                                    .map(|d| d.to_string_lossy().into_owned())
+                                    .unwrap_or_default();
+                                let y = rect.center().y;
+                                let paint = ui.painter();
+                                let font = egui::FontId::proportional(14.0);
+                                paint.text(
+                                    egui::pos2(rect.left() + 10.0, y),
+                                    egui::Align2::LEFT_CENTER,
+                                    glyph,
+                                    font.clone(),
+                                    p.muted,
+                                );
+                                let end = paint
+                                    .text(
+                                        egui::pos2(rect.left() + 32.0, y),
+                                        egui::Align2::LEFT_CENTER,
+                                        name,
+                                        font,
+                                        p.text,
+                                    )
+                                    .right();
+                                paint.text(
+                                    egui::pos2(end + 10.0, y),
+                                    egui::Align2::LEFT_CENTER,
+                                    folder,
+                                    egui::FontId::proportional(12.5),
+                                    p.muted,
+                                );
+                                if r.clicked() {
+                                    *action = Some(Action::Tag(i));
+                                }
+                            }
+                        });
+                });
+        });
+}
+
+/// A menu row: a name, a muted line under it, a check when chosen. Returns its response.
+fn menu_row(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    name: &str,
+    sub: Option<&str>,
+    chosen: bool,
+    enabled: bool,
+) -> egui::Response {
+    // text wraps short of the check mark's column
+    let w = ui.available_width();
+    let text_w = w - 10.0 - 34.0;
+    let color = if enabled { p.text } else { p.muted };
+    let name =
+        ui.fonts_mut(|f| f.layout(name.into(), egui::FontId::proportional(14.5), color, text_w));
+    let sub = sub.map(|t| {
+        ui.fonts_mut(|f| f.layout(t.into(), egui::FontId::proportional(12.5), p.muted, text_w))
+    });
+    let text_h = name.size().y + sub.as_ref().map_or(0.0, |g| g.size().y + 2.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, text_h + 14.0), egui::Sense::click());
+    if enabled && resp.hovered() {
+        ui.painter().rect_filled(rect, 6.0, p.surface);
+    }
+    let paint = ui.painter();
+    let at = egui::pos2(rect.left() + 10.0, rect.top() + 7.0);
+    let below = at.y + name.size().y + 2.0;
+    paint.galley(at, name, color);
+    if let Some(sub) = sub {
+        paint.galley(egui::pos2(at.x, below), sub, p.muted);
+    }
+    if chosen {
+        // drawn: the font's check glyph sits off its line's center
+        let c = egui::pos2(rect.right() - 18.0, rect.center().y);
+        paint.add(egui::Shape::line(
+            vec![
+                c + vec2(-6.0, 0.0),
+                c + vec2(-2.0, 4.0),
+                c + vec2(6.0, -5.0),
+            ],
+            egui::Stroke::new(1.8, p.link),
+        ));
+    }
+    resp
+}
+
+/// The muted note at the foot of a menu.
+fn menu_foot(ui: &mut egui::Ui, p: &Palette, text: &str) {
+    ui.separator();
+    ui.add(egui::Label::new(RichText::new(text).small().color(p.muted)).wrap());
+}
+
+/// A plain trigger ("OpenCode ⌄"), with a fill while hovered or open.
+fn trigger(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    main: &str,
+    extra: &str,
+    pill: bool,
+    warn: bool,
+) -> egui::Response {
+    let font = egui::FontId::proportional(14.0);
+    let label = format!("{main}  {}", icon::CHEVRON_DOWN);
+    let w = ui.fonts_mut(|f| {
+        f.layout_no_wrap(label.clone(), font.clone(), p.text)
+            .size()
+            .x
+            + if extra.is_empty() {
+                0.0
+            } else {
+                f.layout_no_wrap(format!("  {extra}"), font.clone(), p.muted)
+                    .size()
+                    .x
+            }
+    });
+    let (rect, resp) = ui.allocate_exact_size(vec2(w + 20.0, 30.0), egui::Sense::click());
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
+    if pill || open || resp.hovered() {
+        ui.painter().rect_filled(rect, 8.0, p.surface);
+    }
+    let mut x = rect.left() + 10.0;
+    let paint = ui.painter();
+    let main_r = paint.text(
+        egui::pos2(x, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        main,
+        font.clone(),
+        if warn { p.task[0] } else { p.text },
+    );
+    x = main_r.right();
+    if !extra.is_empty() {
+        x = paint
+            .text(
+                egui::pos2(x, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                format!("  {extra}"),
+                font.clone(),
+                p.muted,
+            )
+            .right();
+    }
+    paint.text(
+        egui::pos2(x, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        format!("  {}", icon::CHEVRON_DOWN),
+        font,
+        p.muted,
+    );
+    resp
+}
+
+/// Who answers: Ollama, Claude Code, OpenCode, those not found greyed out.
+fn provider_menu(ui: &mut egui::Ui, p: &Palette, c: &Companion, action: &mut Option<Action>) {
     let now = c.settings.provider;
-    egui::ComboBox::from_id_salt(salt)
-        .selected_text(now.label())
-        .width(width)
-        .truncate()
-        .show_ui(ui, |ui| {
+    let resp = trigger(ui, p, now.label(), "", false, false);
+    egui::Popup::menu(&resp)
+        .align(egui::RectAlign::BOTTOM_START)
+        .width(320.0)
+        .show(|ui| {
             for pr in Provider::ALL {
                 let there = c.found.as_ref().is_none_or(|f| f.has(pr));
-                let label = if there {
-                    pr.label().to_string()
+                let sub = if there {
+                    pr.about()
                 } else {
-                    format!("{} (not found)", pr.label())
+                    "Not found on this computer"
                 };
-                if ui.selectable_label(pr == now, label).clicked() && pr != now {
-                    *action = Some(Action::Choose(pr));
+                if menu_row(ui, p, pr.label(), Some(sub), pr == now, there).clicked() {
+                    if pr != now {
+                        *action = Some(Action::Choose(pr));
+                    }
+                    ui.close();
                 }
+            }
+            menu_foot(ui, p, c.access().about());
+        });
+}
+
+/// What the AI may do: Read only, Edit notes, Ask first, YOLO (in red). A local model only reads.
+fn mode_menu(ui: &mut egui::Ui, p: &Palette, c: &Companion, action: &mut Option<Action>) {
+    let now = c.access();
+    let local = c.settings.provider == Provider::Local;
+    let resp = ui
+        .add_enabled_ui(!local, |ui| {
+            trigger(ui, p, now.label(), "", false, now == Access::Yolo)
+                .on_disabled_hover_text("A local model only reads")
+        })
+        .inner;
+    egui::Popup::menu(&resp)
+        .align(egui::RectAlign::BOTTOM_END)
+        .width(340.0)
+        .show(|ui| {
+            for m in Access::ALL {
+                if menu_row(ui, p, m.label(), Some(m.about()), m == now, true).clicked() {
+                    *action = Some(Action::Mode(m));
+                    ui.close();
+                }
+            }
+            if c.settings.provider == Provider::OpenCode {
+                menu_foot(
+                    ui,
+                    p,
+                    "OpenCode can't ask: in Ask first, commands it would ask about are refused.",
+                );
             }
         });
 }
 
-/// The models the provider offers (Ollama's pulled ones, Claude Code's aliases, what
-/// OpenCode is set up with); nothing to type.
-fn model_combo(ui: &mut egui::Ui, c: &mut Companion, salt: &str, width: f32) {
-    let models = c
-        .found
-        .as_ref()
-        .map(|f| f.models(c.settings.provider))
-        .unwrap_or_default();
-    let shown = if c.found.is_none() {
-        "Looking…".to_string()
+/// The model pill: the provider's models, nothing to type.
+fn model_menu(ui: &mut egui::Ui, p: &Palette, c: &mut Companion) {
+    let pr = c.settings.provider;
+    let models = c.found.as_ref().map(|f| f.models(pr)).unwrap_or_default();
+    let (name, from) = if c.found.is_none() {
+        ("Looking…".to_string(), String::new())
     } else if models.is_empty() {
-        "No models".to_string()
+        ("No models".to_string(), String::new())
     } else {
-        c.settings.model.clone()
+        let (n, from, _) = companion::model_info(pr, &c.settings.model);
+        (n, from)
     };
-    ui.add_enabled_ui(!models.is_empty(), |ui| {
-        egui::ComboBox::from_id_salt(salt)
-            .selected_text(shown)
-            .width(width)
-            .truncate()
-            .show_ui(ui, |ui| {
-                for m in &models {
-                    if ui.selectable_label(*m == c.settings.model, m).clicked() {
-                        c.settings.model = m.clone();
-                        c.settings.save();
+    let resp = ui
+        .add_enabled_ui(!models.is_empty(), |ui| {
+            trigger(ui, p, &name, &from, true, false)
+        })
+        .inner;
+    egui::Popup::menu(&resp)
+        .align(egui::RectAlign::BOTTOM_END)
+        .width(340.0)
+        .show(|ui| {
+            // a popup lays out in last frame's size: give the list its own height
+            let rows: f32 = models
+                .iter()
+                .map(|m| {
+                    if companion::model_info(pr, m).2.is_some() {
+                        44.0
+                    } else {
+                        30.0
                     }
-                }
-            });
-    });
+                })
+                .sum();
+            let h = rows.min(360.0);
+            egui::ScrollArea::vertical()
+                .max_height(h)
+                .min_scrolled_height(h)
+                .show(ui, |ui| {
+                    for m in &models {
+                        let (n, from, about) = companion::model_info(pr, m);
+                        let sub = about
+                            .map(String::from)
+                            .or((!from.is_empty()).then_some(from));
+                        if menu_row(ui, p, &n, sub.as_deref(), *m == c.settings.model, true)
+                            .clicked()
+                        {
+                            c.settings.model = m.clone();
+                            c.settings.save();
+                            ui.close();
+                        }
+                    }
+                });
+            menu_foot(ui, p, c.access().about());
+        });
 }
 
 /// Draw an answer like a note, and report a click on one of its links.
@@ -507,6 +964,61 @@ fn answer_ui(ui: &mut egui::Ui, theme: &crate::live::Theme, text: &str) -> Optio
             .map(|(hit, _)| Action::Link(hit));
     }
     None
+}
+
+/// A permission request: what Claude Code wants to do, Allow / Deny while it waits.
+fn request_ui(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    r: &Request,
+    live: bool,
+    j: usize,
+    action: &mut Option<Action>,
+) {
+    let what = match r.tool.as_str() {
+        "Bash" => "Run this command?".to_string(),
+        "Edit" | "Write" | "MultiEdit" => "Change this file?".to_string(),
+        "WebFetch" | "WebSearch" => "Go on the web?".to_string(),
+        t => format!("Use {t}?"),
+    };
+    egui::Frame::new()
+        .fill(p.bg)
+        .stroke(egui::Stroke::new(1.0, p.task[1].gamma_multiply(0.6)))
+        .corner_radius(10.0)
+        .inner_margin(Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(what).strong().color(p.text));
+            ui.add(
+                egui::Label::new(RichText::new(&r.detail).monospace().color(p.muted))
+                    .selectable(true)
+                    .wrap(),
+            );
+            ui.add_space(4.0);
+            match r.allowed {
+                Some(yes) => {
+                    ui.label(
+                        RichText::new(if yes { "Allowed" } else { "Denied" })
+                            .small()
+                            .color(p.muted),
+                    );
+                }
+                None if live => {
+                    ui.horizontal(|ui| {
+                        if ui.button("Allow").clicked() {
+                            *action = Some(Action::Answer(j, true));
+                        }
+                        if ui.button("Deny").clicked() {
+                            *action = Some(Action::Answer(j, false));
+                        }
+                    });
+                }
+                None => {
+                    ui.label(RichText::new("Not answered").small().color(p.muted));
+                }
+            }
+        });
+    ui.add_space(6.0);
 }
 
 /// One question and its answer, with Save and Copy under a finished one.
@@ -541,6 +1053,9 @@ fn turn_ui(
             }
             if !t.activity.is_empty() {
                 ui.add_space(4.0);
+            }
+            for (j, r) in t.requests.iter().enumerate() {
+                request_ui(ui, p, r, live, j, action);
             }
             if !t.answer.is_empty() {
                 if let Some(a) = answer_ui(ui, theme, t.answer.trim()) {
@@ -637,6 +1152,22 @@ mod tests {
         assert!(saved.exists());
         assert_eq!(app.current.as_ref(), Some(&saved));
         assert!(app.notes.iter().any(|n| n.path == saved));
+        let _ = fs::remove_dir_all(&v);
+    }
+
+    #[test]
+    fn picking_a_mention_puts_its_path() {
+        let v = std::env::temp_dir().join(format!("notefy-companion-tag-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&v);
+        let mut app = Notefy::with_vault(v.clone());
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("tag-test");
+        app.companion.input = "sum up @new please".into();
+        app.companion.mention = vec![v.join("Physics/Newton laws.md")];
+        app.companion.mention_span = Some((7, 11));
+        app.companion_tag(&ctx, id, 0);
+        assert_eq!(app.companion.input, "sum up @Physics/Newton laws.md please");
+        assert!(app.companion.mention.is_empty());
         let _ = fs::remove_dir_all(&v);
     }
 
