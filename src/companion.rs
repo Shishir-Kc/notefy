@@ -214,7 +214,9 @@ made, `[[Name]]` links one note to another, drawings are `.canvas` JSON files (m
 `Canvas/`, text in their `text` fields), PDFs and other sources they added are mostly in \
 `Source/`, code blocks are stored in `codes/`, and the to-do list is `.notefy/tasks.md`. The \
 text of every PDF is kept in `.notefy/companion/pdf-text/<path of the PDF>.txt`, so search and \
-read those, or the PDF itself. You can only read: never create, change or delete files, and \
+read those, or the PDF itself. Everything else in `.notefy/` is Notefy's own data (indexes, \
+caches, settings), not the user's content: never list, search or read it, and don't mention it. \
+You can only read: never create, change or delete files, and \
 run no commands. Answer in Markdown, briefly, from the user's own notes and sources where they \
 cover the question, and name each note you used as a [[wikilink]] (its path without `.md`). \
 When the vault doesn't cover it, say so, then answer from what you know.";
