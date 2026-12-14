@@ -1022,6 +1022,83 @@ fn request_ui(
     ui.add_space(6.0);
 }
 
+/// What the AI did: every step while it works, folded under "N steps" once it is done.
+fn steps_ui(ui: &mut egui::Ui, p: &Palette, steps: &[String], i: usize, live: bool) {
+    if steps.is_empty() {
+        return;
+    }
+    let list = |ui: &mut egui::Ui| {
+        ui.spacing_mut().item_spacing.y = 3.0;
+        for s in steps {
+            step_ui(ui, p, s);
+        }
+    };
+    if live {
+        list(ui);
+    } else {
+        let refused = steps.iter().filter(|s| s.ends_with(" (refused)")).count();
+        let mut head = format!(
+            "{} step{}",
+            steps.len(),
+            if steps.len() == 1 { "" } else { "s" }
+        );
+        if refused > 0 {
+            head.push_str(&format!(" · {refused} refused"));
+        }
+        egui::CollapsingHeader::new(RichText::new(head).small().color(p.muted))
+            .id_salt(("companion-steps", i))
+            .default_open(false)
+            .show(ui, list);
+    }
+    ui.add_space(6.0);
+}
+
+/// One step, "Read Physics/Newton.md": an icon for its kind, the verb, then what it touched.
+fn step_ui(ui: &mut egui::Ui, p: &Palette, step: &str) {
+    let (step, refused) = match step.strip_suffix(" (refused)") {
+        Some(s) => (s, true),
+        None => (step, false),
+    };
+    let kinds = [
+        ("Read ", icon::FILE),
+        ("Looked for ", icon::FOLDER),
+        ("Looked through", icon::FOLDER),
+        ("Searched for ", icon::SEARCH),
+        ("Changed ", icon::NEW_NOTE),
+        ("Ran ", icon::TERMINAL),
+    ];
+    let (verb, glyph) = kinds
+        .into_iter()
+        .find(|(v, _)| step.starts_with(v))
+        .unwrap_or(("", icon::SPARKLE));
+    let what = step[verb.len()..].trim_matches(['`', '"']);
+    let (fg, dim) = if refused {
+        (p.task[0], p.task[0])
+    } else {
+        (p.text, p.muted)
+    };
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.label(RichText::new(glyph).small().color(dim));
+        ui.label(RichText::new(verb.trim_end()).small().color(dim));
+        if refused {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(RichText::new("refused").small().color(dim));
+                let what = RichText::new(what)
+                    .small()
+                    .monospace()
+                    .color(fg)
+                    .strikethrough();
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(egui::Label::new(what).truncate());
+                });
+            });
+        } else {
+            ui.add(egui::Label::new(RichText::new(what).small().monospace().color(fg)).truncate());
+        }
+    });
+}
+
 /// One question and its answer, with Save and Copy under a finished one.
 fn turn_ui(
     ui: &mut egui::Ui,
@@ -1049,12 +1126,7 @@ fn turn_ui(
         .inner_margin(Margin::symmetric(12, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            for a in &t.activity {
-                ui.label(RichText::new(format!("{}  {a}", icon::FILE)).color(p.muted));
-            }
-            if !t.activity.is_empty() {
-                ui.add_space(4.0);
-            }
+            steps_ui(ui, p, &t.activity, i, live);
             for (j, r) in t.requests.iter().enumerate() {
                 request_ui(ui, p, r, live, j, action);
             }
