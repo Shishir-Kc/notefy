@@ -437,18 +437,8 @@ pub(crate) struct Running {
 impl Running {
     /// Answer Claude Code's permission request `id` (`Event::Permission`).
     pub(crate) fn answer(&self, id: &str, allow: bool, input: &Value) {
-        let response = if allow {
-            json!({"behavior": "allow", "updatedInput": input})
-        } else {
-            json!({"behavior": "deny", "message": "The user said no."})
-        };
-        let line = json!({"type": "control_response", "response":
-            {"subtype": "success", "request_id": id, "response": response}});
-        if let Ok(mut i) = self.input.lock()
-            && let Some(i) = i.as_mut()
-        {
-            let _ = writeln!(i, "{line}").and_then(|_| i.flush());
-        }
+        let why = "The user said no.";
+        respond(&self.input, id, allow.then_some(input), why);
     }
 
     pub(crate) fn stop(&self) {
@@ -611,7 +601,7 @@ pub(crate) fn claude_args(model: &str, session: Option<&str>, access: Access) ->
             "--tools",
             "Read,Glob,Grep",
             "--allowedTools",
-            "Read,Glob,Grep",
+            "Read(./**)",
             "--permission-mode",
             "dontAsk",
         ],
@@ -669,15 +659,8 @@ pub(crate) fn opencode_config(vault: &Path, access: Access) -> String {
     } else {
         "allow"
     };
-    // `opencode run` refuses whatever would ask (it can't show a prompt): in Ask mode
-    // only these commands run. shortcut: no Allow card for OpenCode, upgrade via `opencode acp`
-    let bash = match access {
-        Access::Ask => json!({
-            "*": "ask", "ls*": "allow", "pwd": "allow", "wc *": "allow",
-            "head *": "allow", "tail *": "allow", "cat *": "allow",
-        }),
-        _ => json!("deny"),
-    };
+    // `opencode run` can't ask, and a command's paths aren't held to the vault (`cat ~/.ssh/…`):
+    // no commands but in YOLO. shortcut: no Allow card for OpenCode, upgrade via `opencode acp`
     let fetch = if access == Access::Ask { "ask" } else { "deny" };
     let permission = if access == Access::Yolo {
         json!({"*": "allow", "external_directory": {"*": "allow"}})
@@ -691,7 +674,7 @@ pub(crate) fn opencode_config(vault: &Path, access: Access) -> String {
             "edit": edit,
             "write": edit,
             "patch": edit,
-            "bash": bash,
+            "bash": "deny",
             "webfetch": fetch,
             "websearch": fetch,
             "codesearch": "deny",
@@ -822,6 +805,21 @@ fn ask_agent(
                 _ => parse_opencode(&line, &a.vault),
             };
             for e in events {
+                // files outside the vault are refused here, never asked about
+                if let Event::Permission {
+                    id, tool, input: i, ..
+                } = &e
+                    && tool != "Bash"
+                    && outside_vault(tool, i, &a.vault)
+                {
+                    respond(input, id, None, "Only files inside the vault are allowed.");
+                    let mut what = activity(tool, i, &a.vault);
+                    what.push_str(" (refused)");
+                    if !send(Event::Activity(what)) {
+                        return Ok(());
+                    }
+                    continue;
+                }
                 finished |= matches!(e, Event::Done(_));
                 failed |= matches!(e, Event::Failed(_));
                 if finished || failed {
@@ -849,6 +847,53 @@ fn ask_agent(
         }
         _ => Err(last_lines(&errors).unwrap_or_else(|| format!("{name} stopped with an error"))),
     }
+}
+
+/// Answer Claude Code's permission request `id`: allow with `input`, or deny saying `why`.
+fn respond(stdin: &Mutex<Option<ChildStdin>>, id: &str, allow: Option<&Value>, why: &str) {
+    let response = match allow {
+        Some(input) => json!({"behavior": "allow", "updatedInput": input}),
+        None => json!({"behavior": "deny", "message": why}),
+    };
+    let line = json!({"type": "control_response", "response":
+        {"subtype": "success", "request_id": id, "response": response}});
+    if let Ok(mut i) = stdin.lock()
+        && let Some(i) = i.as_mut()
+    {
+        let _ = writeln!(i, "{line}").and_then(|_| i.flush());
+    }
+}
+
+/// Does this file tool call reach outside the vault? Paths are judged as written (`..`
+/// resolved), relative ones from the vault, where Claude Code runs.
+fn outside_vault(tool: &str, input: &Value, vault: &Path) -> bool {
+    let mut keys = vec!["file_path", "filePath", "path", "notebook_path"];
+    if tool == "Glob" {
+        keys.push("pattern");
+    }
+    let norm = |p: &Path| -> PathBuf {
+        let mut out = PathBuf::new();
+        for c in p.components() {
+            match c {
+                std::path::Component::ParentDir => {
+                    out.pop();
+                }
+                std::path::Component::CurDir => {}
+                c => out.push(c),
+            }
+        }
+        out
+    };
+    let vault = norm(vault);
+    keys.iter()
+        .filter_map(|k| input.get(*k).and_then(Value::as_str))
+        .filter(|p| !p.is_empty())
+        .any(|p| {
+            let p = p.strip_prefix('~').map_or(PathBuf::from(p), |rest| {
+                crate::config::home().join(rest.trim_start_matches(['/', '\\']))
+            });
+            !norm(&vault.join(p)).starts_with(&vault)
+        })
 }
 
 /// The end of an error output, for the chat.
@@ -1461,6 +1506,25 @@ mod tests {
     }
 
     #[test]
+    fn file_tools_stay_in_the_vault() {
+        let v = Path::new("/home/u/notes");
+        let out = |tool, input: Value| outside_vault(tool, &input, v);
+        assert!(!out("Read", json!({"file_path": "/home/u/notes/A.md"})));
+        assert!(!out("Read", json!({"file_path": "Physics/A.md"})));
+        assert!(!out("Grep", json!({"pattern": "x"})));
+        assert!(out("Read", json!({"file_path": "/etc/passwd"})));
+        assert!(out("Read", json!({"file_path": "../secret.txt"})));
+        assert!(out(
+            "Read",
+            json!({"file_path": "/home/u/notes/../.ssh/id"})
+        ));
+        assert!(out("Read", json!({"file_path": "~/.ssh/id"})));
+        assert!(out("Grep", json!({"pattern": "x", "path": "/"})));
+        assert!(out("Glob", json!({"pattern": "/home/**"})));
+        assert!(out("Write", json!({"file_path": "/home/u/notes2/A.md"})));
+    }
+
+    #[test]
     fn opencode_is_read_only() {
         let v: Value =
             serde_json::from_str(&opencode_config(Path::new("/home/u/notes"), Access::Read))
@@ -1477,16 +1541,13 @@ mod tests {
             assert_eq!(outside["*"], "deny");
             assert_eq!(outside["/home/u/notes/*"], "allow");
         }
-        // edit: notes in the vault, no commands; ask: only the harmless ones; yolo: anything
+        // edit and ask: notes in the vault, no commands; yolo: anything
         let cfg = |m| serde_json::from_str::<Value>(&opencode_config(Path::new("/n"), m)).unwrap();
         let p = &cfg(Access::Edit)["agent"]["notefy"]["permission"];
         assert_eq!((&p["edit"], &p["bash"]), (&json!("allow"), &json!("deny")));
         assert_eq!(p["external_directory"]["*"], "deny");
         let p = &cfg(Access::Ask)["agent"]["notefy"]["permission"];
-        assert_eq!(
-            (&p["bash"]["*"], &p["bash"]["cat *"]),
-            (&json!("ask"), &json!("allow"))
-        );
+        assert_eq!(p["bash"], "deny");
         assert_eq!(p["external_directory"]["*"], "deny");
         assert_eq!(cfg(Access::Yolo)["permission"]["*"], "allow");
         assert!(opencode_args("", None, Access::Yolo).contains(&"--auto".into()));

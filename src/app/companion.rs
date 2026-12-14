@@ -407,7 +407,8 @@ impl Notefy {
         let ask = Ask {
             provider: c.settings.provider,
             model: c.settings.model.trim().to_string(),
-            vault: self.vault.clone(),
+            // absolute: OpenCode runs in another folder, where `dev/vault` leads nowhere
+            vault: std::path::absolute(&self.vault).unwrap_or_else(|_| self.vault.clone()),
             question: question.clone(),
             open_note,
             open_pdfs,
