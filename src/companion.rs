@@ -78,7 +78,7 @@ impl Provider {
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) struct Settings {
     pub(crate) provider: Provider,
-    /// Model name (empty = the provider's default; for Ollama, its first model).
+    /// Model name, one of `Found::models` (empty = not known yet: the provider's default).
     pub(crate) model: String,
 }
 
@@ -129,6 +129,8 @@ impl Settings {
 pub(crate) struct Found {
     pub(crate) claude: bool,
     pub(crate) opencode: bool,
+    /// What `opencode models` lists (`provider/model`).
+    pub(crate) opencode_models: Vec<String>,
     /// Ollama's models (`Err` = not running).
     pub(crate) local: Result<Vec<String>, String>,
 }
@@ -141,6 +143,27 @@ impl Found {
             Provider::OpenCode => self.opencode,
         }
     }
+
+    /// The models `p` offers; the first is used when none is chosen.
+    pub(crate) fn models(&self, p: Provider) -> Vec<String> {
+        match p {
+            Provider::Local => self.local.clone().unwrap_or_default(),
+            Provider::Claude => CLAUDE_MODELS.map(String::from).to_vec(),
+            Provider::OpenCode => self.opencode_models.clone(),
+        }
+    }
+}
+
+/// Claude Code's aliases, each the latest model of its family.
+const CLAUDE_MODELS: [&str; 4] = ["sonnet", "opus", "fable", "haiku"];
+
+/// `opencode models`' output: one `provider/model` per line.
+pub(crate) fn parse_opencode_models(out: &str) -> Vec<String> {
+    out.lines()
+        .map(str::trim)
+        .filter(|l| l.contains('/') && !l.contains(' '))
+        .map(String::from)
+        .collect()
 }
 
 /// Look for the providers on a thread (Ollama's answer can take a second).
@@ -156,9 +179,22 @@ pub(crate) fn detect(wake: impl Fn() + Send + 'static) -> Receiver<Found> {
                 .status()
                 .is_ok_and(|s| s.success())
         };
+        let opencode = works("opencode");
+        let opencode_models = if opencode {
+            command("opencode")
+                .arg("models")
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .map(|o| parse_opencode_models(&String::from_utf8_lossy(&o.stdout)))
+                .unwrap_or_default()
+        } else {
+            vec![]
+        };
         let found = Found {
             claude: works("claude"),
-            opencode: works("opencode"),
+            opencode,
+            opencode_models,
             local: ollama_models(),
         };
         let _ = tx.send(found);
@@ -1135,6 +1171,15 @@ mod tests {
         assert_eq!(
             parse_opencode(err, v)[1],
             Event::Failed("No provider".into())
+        );
+    }
+
+    #[test]
+    fn opencode_model_list() {
+        let out = "opencode/big-pickle\n\nanthropic/claude-sonnet-5\nWarning: something\n";
+        assert_eq!(
+            parse_opencode_models(out),
+            ["opencode/big-pickle", "anthropic/claude-sonnet-5"]
         );
     }
 

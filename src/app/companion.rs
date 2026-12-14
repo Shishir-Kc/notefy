@@ -80,6 +80,7 @@ impl Companion {
         {
             self.found = Some(f);
             self.finding = None;
+            self.fit_model();
         }
         let Some(run) = &self.running else { return };
         let Some(turn) = self.chat.last_mut() else {
@@ -112,6 +113,16 @@ impl Companion {
         }
         if turn.done {
             self.running = None;
+        }
+    }
+
+    /// Keep the chosen model one the provider offers: a stale or empty one becomes its first.
+    fn fit_model(&mut self) {
+        let Some(f) = &self.found else { return };
+        let models = f.models(self.settings.provider);
+        if !models.contains(&self.settings.model) {
+            self.settings.model = models.first().cloned().unwrap_or_default();
+            self.settings.save();
         }
     }
 
@@ -165,92 +176,38 @@ impl Notefy {
         let salt = |name: &str| format!("{name}{}", if beside { "-beside" } else { "" });
         let c = &mut self.companion;
 
-        // header: title, who answers, a new chat (beside the note: who answers goes on the
-        // next row, it is narrow there)
+        // header: title and what it can see; who answers, with which model, and a new chat
         ui.horizontal(|ui| {
-            let title = if beside {
-                "AI Companion"
-            } else {
-                "Your AI Companion"
-            };
-            ui.label(
-                RichText::new(format!("{}  {title}", icon::SPARKLE))
-                    .size(if beside { 16.0 } else { 20.0 })
-                    .color(p.text),
-            );
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new(format!("{}  AI Companion", icon::SPARKLE))
+                        .size(if beside { 16.0 } else { 18.0 })
+                        .strong()
+                        .color(p.text),
+                );
+                ui.label(
+                    RichText::new(format!("{}  Reads your vault, changes nothing", icon::LOCK))
+                        .small()
+                        .color(p.muted),
+                );
+            });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if icon_button(ui, icon::ADD, "New chat", false).clicked() {
                     action = Some(Action::NewChat);
                 }
                 if !beside {
-                    provider_combo(ui, c, &salt("companion-provider"), 200.0, &mut action);
+                    model_combo(ui, c, &salt("companion-model"), 180.0);
+                    provider_combo(ui, c, &salt("companion-provider"), 180.0, &mut action);
                 }
             });
         });
-        ui.add_space(4.0);
-
-        // who answers (beside the note), the model and what it can see
-        ui.horizontal_wrapped(|ui| {
-            if beside {
-                provider_combo(ui, c, &salt("companion-provider"), 130.0, &mut action);
-            } else {
-                ui.label(RichText::new("Model").color(p.muted));
-            }
-            let local = c.found.as_ref().and_then(|f| f.local.as_ref().ok());
-            if c.settings.provider == Provider::Local
-                && let Some(models) = local.filter(|m| !m.is_empty())
-            {
-                let shown = if c.settings.model.is_empty() {
-                    models[0].clone()
-                } else {
-                    c.settings.model.clone()
-                };
-                egui::ComboBox::from_id_salt(salt("companion-model"))
-                    .selected_text(shown)
-                    .show_ui(ui, |ui| {
-                        for m in models {
-                            if ui.selectable_label(*m == c.settings.model, m).clicked() {
-                                c.settings.model = m.clone();
-                                c.settings.save();
-                            }
-                        }
-                    });
-            } else {
-                let hint = match c.settings.provider {
-                    Provider::Local => "first model in Ollama",
-                    Provider::Claude => "default (or sonnet, opus...)",
-                    Provider::OpenCode => "default (or provider/model)",
-                };
-                let w = if beside {
-                    ui.available_width().clamp(80.0, 220.0)
-                } else {
-                    220.0
-                };
-                let r = ui.add(
-                    TextEdit::singleline(&mut c.settings.model)
-                        .hint_text(hint)
-                        .desired_width(w),
-                );
-                if r.lost_focus() {
-                    c.settings.save();
-                }
-            }
-            if !beside {
-                ui.label(
-                    RichText::new(format!(
-                        "{}  Reads your whole vault, changes nothing",
-                        icon::LOCK
-                    ))
-                    .color(p.muted),
-                );
-            }
-        });
         if beside {
-            ui.label(
-                RichText::new(format!("{}  Reads your vault, changes nothing", icon::LOCK))
-                    .small()
-                    .color(p.muted),
-            );
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let w = ((ui.available_width() - 16.0) / 2.0).max(80.0);
+                provider_combo(ui, c, &salt("companion-provider"), w, &mut action);
+                model_combo(ui, c, &salt("companion-model"), w);
+            });
         }
 
         // the provider isn't installed or running
@@ -300,30 +257,47 @@ impl Notefy {
             });
         ui.add_space(8.0);
 
-        ui.horizontal(|ui| {
-            let w = ui.available_width() - ICON_BTN - 12.0;
-            let field = TextEdit::multiline(&mut c.input)
-                .hint_text("Ask your companion (Enter sends, Shift+Enter for a new line)")
-                .desired_rows(3)
-                .desired_width(w);
-            let r = ui.add_sized(vec2(w, input_h - 8.0), field);
-            let enter =
-                r.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
-            if enter && !c.busy() {
-                // the newline Enter typed
-                if c.input.ends_with('\n') {
-                    c.input.pop();
-                }
-                action = Some(Action::Send);
-            }
-            if c.busy() {
-                if icon_button(ui, icon::STOP, "Stop", false).clicked() {
-                    action = Some(Action::Stop);
-                }
-            } else if icon_button(ui, icon::PLAY, "Send (Enter)", false).clicked() {
-                action = Some(Action::Send);
-            }
-        });
+        egui::Frame::new()
+            .fill(p.panel)
+            .stroke(egui::Stroke::new(1.0, p.surface))
+            .corner_radius(8.0)
+            .inner_margin(Margin::symmetric(10, 8))
+            .show(&mut ui, |ui| {
+                ui.horizontal(|ui| {
+                    let w = ui.available_width() - ICON_BTN - 8.0;
+                    let field = TextEdit::multiline(&mut c.input)
+                        .hint_text("Ask about your notes and PDFs…")
+                        .frame(egui::Frame::NONE)
+                        .desired_rows(3)
+                        .desired_width(w);
+                    let r = ui.add_sized(vec2(w, input_h - 24.0), field);
+                    let enter = r.has_focus()
+                        && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
+                    if enter && !c.busy() {
+                        // the newline Enter typed
+                        if c.input.ends_with('\n') {
+                            c.input.pop();
+                        }
+                        action = Some(Action::Send);
+                    }
+                    ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
+                        if c.busy() {
+                            if icon_button(ui, icon::STOP, "Stop", false).clicked() {
+                                action = Some(Action::Stop);
+                            }
+                        } else if icon_button(
+                            ui,
+                            icon::PLAY,
+                            "Send (Enter, Shift+Enter for a new line)",
+                            false,
+                        )
+                        .clicked()
+                        {
+                            action = Some(Action::Send);
+                        }
+                    });
+                });
+            });
 
         match action {
             Some(Action::Send) => self.companion_send(ui.ctx()),
@@ -339,6 +313,7 @@ impl Notefy {
                     model: String::new(),
                 };
                 self.companion.settings.save();
+                self.companion.fit_model();
                 self.companion_new_chat();
             }
             Some(Action::Save(i)) => self.companion_save(i),
@@ -479,6 +454,37 @@ fn provider_combo(
         });
 }
 
+/// The models the provider offers (Ollama's pulled ones, Claude Code's aliases, what
+/// OpenCode is set up with); nothing to type.
+fn model_combo(ui: &mut egui::Ui, c: &mut Companion, salt: &str, width: f32) {
+    let models = c
+        .found
+        .as_ref()
+        .map(|f| f.models(c.settings.provider))
+        .unwrap_or_default();
+    let shown = if c.found.is_none() {
+        "Looking…".to_string()
+    } else if models.is_empty() {
+        "No models".to_string()
+    } else {
+        c.settings.model.clone()
+    };
+    ui.add_enabled_ui(!models.is_empty(), |ui| {
+        egui::ComboBox::from_id_salt(salt)
+            .selected_text(shown)
+            .width(width)
+            .truncate()
+            .show_ui(ui, |ui| {
+                for m in &models {
+                    if ui.selectable_label(*m == c.settings.model, m).clicked() {
+                        c.settings.model = m.clone();
+                        c.settings.save();
+                    }
+                }
+            });
+    });
+}
+
 /// Draw an answer like a note, and report a click on one of its links.
 fn answer_ui(ui: &mut egui::Ui, theme: &crate::live::Theme, text: &str) -> Option<Action> {
     use crate::live;
@@ -531,18 +537,20 @@ fn turn_ui(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             for a in &t.activity {
-                ui.label(
-                    RichText::new(format!("{}  {a}", icon::FILE))
-                        .small()
-                        .color(p.muted),
-                );
+                ui.label(RichText::new(format!("{}  {a}", icon::FILE)).color(p.muted));
+            }
+            if !t.activity.is_empty() {
+                ui.add_space(4.0);
             }
             if !t.answer.is_empty() {
                 if let Some(a) = answer_ui(ui, theme, t.answer.trim()) {
                     *action = Some(a);
                 }
             } else if live {
-                ui.label(RichText::new("Thinking...").color(p.muted));
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new("Thinking…").color(p.muted));
+                });
             }
             if let Some(e) = &t.error {
                 ui.label(RichText::new(e).color(p.task[0]));
