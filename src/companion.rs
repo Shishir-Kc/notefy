@@ -53,7 +53,7 @@ impl Access {
     pub(crate) fn about(self) -> &'static str {
         match self {
             Access::Read => "Reads your vault, changes nothing",
-            Access::Edit => "Reads and changes notes in your vault, runs no commands",
+            Access::Edit => "Reads, changes and moves notes in your vault, runs no other commands",
             Access::Ask => "Changes notes, asks before commands or files outside the vault",
             Access::Yolo => "Does anything without asking, commands included",
         }
@@ -81,11 +81,15 @@ impl Access {
             }
             Access::Edit => {
                 "When the user asks, you may create and edit notes (`.md` files) in \
-                the vault; never delete files, never touch anything outside the vault, and run \
-                no commands. Say what you changed, naming each note as a [[wikilink]]."
+                the vault, make folders (`mkdir -p`) and move or rename files and folders (`mv`) \
+                inside it, never onto a file that exists; never delete files, never touch anything \
+                outside the vault, and run no other commands. If a command is refused, say that \
+                this can't be done here. Say what you changed, naming each note as a [[wikilink]]."
             }
             Access::Ask => {
-                "When the user asks, you may create and edit notes in the vault. \
+                "When the user asks, you may create and edit notes in the vault, make \
+                folders (`mkdir -p`) and move files and folders (`mv`, never onto a file that \
+                exists) inside it. \
                 Commands and anything outside the vault wait for the user's approval, which \
                 Notefy asks for; when one is refused, don't try another way around it. Say what \
                 you changed, naming each note as a [[wikilink]]."
@@ -526,6 +530,13 @@ fn prompt(a: &Ask, with_system: bool) -> String {
             a.vault.display()
         ));
     }
+    // a follow-up continues the conversation, whose rules may be another mode's
+    if a.session.is_some() && a.provider != Provider::Local {
+        p.push_str(&format!(
+            "(Notefy's mode is now: {} Earlier rules no longer apply.)\n\n",
+            a.access.rules()
+        ));
+    }
     if let Some(n) = &a.open_note {
         p.push_str(&format!("(The note open in Notefy is `{n}`.)\n\n"));
     }
@@ -594,8 +605,8 @@ pub(crate) fn claude_args(model: &str, session: Option<&str>, access: Access) ->
     ]
     .map(String::from)
     .to_vec();
-    // `acceptEdits` approves edits inside the working folder (the vault), but also file commands
-    // there (`rm`, `mv`): only where there is no Bash. Ask allows edits by rule instead.
+    // never `acceptEdits` where there is Bash: it approves `rm` in the working folder (the vault).
+    // Edits, `mkdir` and `mv` are allowed by rule instead, which keeps them in the vault.
     let mode: &[&str] = match access {
         Access::Read => &[
             "--tools",
@@ -605,22 +616,21 @@ pub(crate) fn claude_args(model: &str, session: Option<&str>, access: Access) ->
             "--permission-mode",
             "dontAsk",
         ],
+        // Claude Code holds `mkdir`/`mv` rules to the working folder; `-n` never matches a rule
         Access::Edit => &[
             "--tools",
-            "Read,Glob,Grep,Edit,Write",
+            "Read,Glob,Grep,Edit,Write,Bash",
             "--allowedTools",
-            "Read,Glob,Grep",
+            "Read(./**),Edit(./**),Bash(mkdir:*),Bash(mv:*)",
             "--permission-mode",
-            "acceptEdits",
-            "--permission-prompts",
-            "none",
+            "dontAsk",
         ],
         // the rest asks Notefy: `control_request`s on stdout, answered on stdin
         Access::Ask => &[
             "--permission-mode",
             "manual",
             "--allowedTools",
-            "Edit(./**),Write(./**)",
+            "Edit(./**),Bash(mkdir:*),Bash(mv:*)",
             "--permission-prompt-tool",
             "stdio",
         ],
@@ -1431,17 +1441,23 @@ mod tests {
         let a = claude_args("", None, Access::Read);
         assert_eq!(after(&a, "--tools"), "Read,Glob,Grep");
         assert_eq!(after(&a, "--permission-mode"), "dontAsk");
-        // edit: notes in the vault (acceptEdits = the working folder), nothing to run, no prompt
+        // edit: notes, folders and moves in the vault by rule, the rest refused (no acceptEdits:
+        // with Bash it runs `rm` unasked)
         let a = claude_args("", None, Access::Edit);
-        assert_eq!(after(&a, "--tools"), "Read,Glob,Grep,Edit,Write");
-        assert_eq!(after(&a, "--permission-mode"), "acceptEdits");
-        assert_eq!(after(&a, "--permission-prompts"), "none");
+        assert_eq!(
+            after(&a, "--allowedTools"),
+            "Read(./**),Edit(./**),Bash(mkdir:*),Bash(mv:*)"
+        );
+        assert_eq!(after(&a, "--permission-mode"), "dontAsk");
         // ask: edits in the vault by rule, the rest comes to Notefy (not acceptEdits: it runs
         // `rm` without asking)
         let a = claude_args("", None, Access::Ask);
         assert_eq!(after(&a, "--permission-prompt-tool"), "stdio");
         assert_eq!(after(&a, "--permission-mode"), "manual");
-        assert_eq!(after(&a, "--allowedTools"), "Edit(./**),Write(./**)");
+        assert_eq!(
+            after(&a, "--allowedTools"),
+            "Edit(./**),Bash(mkdir:*),Bash(mv:*)"
+        );
         // only YOLO skips permissions
         for m in [Access::Read, Access::Edit, Access::Ask] {
             assert!(!claude_args("", None, m).contains(&"bypassPermissions".into()));
