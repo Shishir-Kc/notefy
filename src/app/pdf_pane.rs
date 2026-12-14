@@ -1,4 +1,5 @@
-//! Pane to the right of the note: a tab per PDF or website (`web_pane.rs`). PDFs: pages
+//! Pane to the right of the note: a tab per PDF or website (`web_pane.rs`), and the AI
+//! Companion's chat as a tab of its own (`companion.rs`). PDFs: pages
 //! below each other, zoom (Ctrl+scroll, pinch), right-drag moves them, left-drag selects text to copy.
 
 use super::web_pane::WebPane;
@@ -22,6 +23,8 @@ type Place = (usize, usize);
 pub(crate) enum Pane {
     Pdf(PdfPane),
     Web(WebPane),
+    /// The AI Companion's chat, beside the PDFs it can read.
+    Chat,
 }
 
 impl Pane {
@@ -29,7 +32,7 @@ impl Pane {
     pub(crate) fn path(&self) -> Option<&Path> {
         match self {
             Pane::Pdf(d) => Some(&d.path),
-            Pane::Web(_) => None,
+            Pane::Web(_) | Pane::Chat => None,
         }
     }
 
@@ -40,6 +43,7 @@ impl Pane {
                 name.to_string_lossy().into_owned()
             }
             Pane::Web(w) => w.title().into(),
+            Pane::Chat => "AI Companion".into(),
         }
     }
 }
@@ -206,18 +210,23 @@ impl Notefy {
                             pos2(strip.right() - 8.0 - ICON_BTN / 2.0, strip.center().y + 3.0),
                             Vec2::splat(ICON_BTN),
                         );
-                        let on = self.companion_beside;
+                        let on = self.companion_shown();
                         if icon_button_at(ui, ai, icon::SPARKLE, "Ask the AI Companion", on)
                             .clicked()
                         {
-                            self.toggle_companion_beside();
+                            self.toggle_companion_tab();
                         }
                     });
-                let shown = self.pdfs.get_mut(self.pdf_at);
-                match shown.or(self.pdf_leaving.as_mut()) {
-                    Some(Pane::Pdf(d)) => d.show(ui, p, pinch),
-                    Some(Pane::Web(w)) => w.show(ui, p),
-                    None => {}
+                // the chat needs all of `self`; one sliding away shows nothing
+                if matches!(self.pdfs.get(self.pdf_at), Some(Pane::Chat)) {
+                    self.companion_ui(ui, true);
+                } else {
+                    let shown = self.pdfs.get_mut(self.pdf_at);
+                    match shown.or(self.pdf_leaving.as_mut()) {
+                        Some(Pane::Pdf(d)) => d.show(ui, p, pinch),
+                        Some(Pane::Web(w)) => w.show(ui, p),
+                        Some(Pane::Chat) | None => {}
+                    }
                 }
             });
         // dragged shut

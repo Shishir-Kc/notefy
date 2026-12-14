@@ -207,7 +207,7 @@ impl Notefy {
                     "Bookmark this note"
                 };
                 bookmark = icon_button(ui, icon::BOOKMARK, tip, marked).clicked();
-                let on = self.companion_beside;
+                let on = self.companion_shown();
                 ai = icon_button(
                     ui,
                     icon::SPARKLE,
@@ -231,7 +231,7 @@ impl Notefy {
             self.toggle_bookmark();
         }
         if ai {
-            self.toggle_companion_beside();
+            self.toggle_companion_tab();
         }
         if read {
             self.toggle_reading();

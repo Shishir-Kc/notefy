@@ -202,8 +202,6 @@ pub(crate) struct Notefy {
     share: Option<share::ShareDialog>,
     /// Your AI Companion's chat (its tab is `View::Companion`).
     companion: companion::Companion,
-    /// The companion is shown in a panel beside the note and PDFs.
-    companion_beside: bool,
 }
 
 /// What a tab shows that is no note.
@@ -392,7 +390,6 @@ impl Notefy {
             code_action: None,
             code_input: String::new(),
             companion: Default::default(),
-            companion_beside: false,
         };
         app.reload_tasks();
         app.refresh();
@@ -1190,7 +1187,6 @@ impl eframe::App for Notefy {
             self.sidebar_open = open;
         }
 
-        self.companion_panel(ui);
         self.pdf_pane(ui);
 
         egui::CentralPanel::default()

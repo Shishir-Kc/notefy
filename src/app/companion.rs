@@ -2,6 +2,7 @@
 //! OpenCode about the whole vault. The AI reads, never writes; an answer becomes a note only
 //! when "Save as note" is clicked. The engine is `crate::companion`.
 
+use super::pdf_pane::Pane;
 use super::widgets::{ICON_BTN, icon_button};
 use super::*;
 use crate::{
@@ -61,8 +62,6 @@ enum Action {
     Save(usize),
     Copy(usize),
     Recheck,
-    /// Close the panel beside the note.
-    Hide,
     /// A link in an answer was clicked.
     Link(crate::live::LinkHit),
 }
@@ -122,27 +121,22 @@ impl Companion {
 }
 
 impl Notefy {
-    /// Show or hide the companion in a panel at the right, beside the note and its PDFs.
-    pub(crate) fn toggle_companion_beside(&mut self) {
-        self.companion_beside = !self.companion_beside;
+    /// The companion's chat is the tab showing in the PDF pane.
+    pub(crate) fn companion_shown(&self) -> bool {
+        !self.pdf_hidden && matches!(self.pdfs.get(self.pdf_at), Some(Pane::Chat))
     }
 
-    /// The companion beside the note and PDFs, at the right of the window. Hidden while the
-    /// window is too narrow for it, back when there is room.
-    pub(crate) fn companion_panel(&mut self, ui: &mut egui::Ui) {
-        let room = ui.available_width();
-        if !self.companion_beside || room < 760.0 {
-            return;
+    /// Open the companion's chat as a tab of the PDF pane, beside the PDFs (or switch to
+    /// it); if it is the tab showing, close it.
+    pub(crate) fn toggle_companion_tab(&mut self) {
+        match self.pdfs.iter().position(|t| matches!(t, Pane::Chat)) {
+            Some(i) if self.companion_shown() => self.close_pdf(i),
+            Some(i) => self.switch_pdf(i),
+            None => {
+                self.pdfs.push(Pane::Chat);
+                self.switch_pdf(self.pdfs.len() - 1);
+            }
         }
-        let p = self.pal();
-        let mut open = true;
-        egui::Panel::right("companion-beside")
-            .resizable(true)
-            .default_size(380.0)
-            .size_range(300.0..=(room * 0.45).max(300.0))
-            .frame(egui::Frame::new().fill(p.panel))
-            .show_collapsible(ui, &mut open, |ui| self.companion_ui(ui, true));
-        self.companion_beside &= open;
     }
 
     /// The companion in its own tab.
@@ -150,8 +144,9 @@ impl Notefy {
         self.companion_ui(ui, false);
     }
 
-    /// The chat; `beside` = in the panel next to the note (narrower, its own widget ids).
-    fn companion_ui(&mut self, ui: &mut egui::Ui, beside: bool) {
+    /// The chat; `beside` = in the PDF pane, as a tab beside the PDFs (narrower, its own
+    /// widget ids).
+    pub(crate) fn companion_ui(&mut self, ui: &mut egui::Ui, beside: bool) {
         let p = self.pal();
         self.companion.poll();
         if self.companion.found.is_none() && self.companion.finding.is_none() {
@@ -184,10 +179,6 @@ impl Notefy {
                     .color(p.text),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if beside && icon_button(ui, icon::CLOSE, "Hide the AI Companion", false).clicked()
-                {
-                    action = Some(Action::Hide);
-                }
                 if icon_button(ui, icon::ADD, "New chat", false).clicked() {
                     action = Some(Action::NewChat);
                 }
@@ -362,7 +353,6 @@ impl Notefy {
                 self.companion.detect(ui.ctx());
             }
             Some(Action::Link(hit)) => self.companion_link(ui.ctx(), hit),
-            Some(Action::Hide) => self.companion_beside = false,
             None => {}
         }
     }
@@ -698,14 +688,14 @@ mod tests {
     }
 
     #[test]
-    fn panel_beside_the_note() {
-        let v =
-            std::env::temp_dir().join(format!("notefy-companion-beside-{}", std::process::id()));
+    fn chat_is_a_tab_beside_the_pdfs() {
+        let v = std::env::temp_dir().join(format!("notefy-companion-pane-{}", std::process::id()));
         let _ = fs::remove_dir_all(&v);
         let mut app = Notefy::with_vault(v.clone());
-        app.open_view(View::Companion); // the tab and the panel at once
-        app.toggle_companion_beside();
-        assert!(app.companion_beside);
+        app.open_view(View::Companion); // the tab of its own and the one in the pane at once
+        app.toggle_companion_tab();
+        assert!(app.companion_shown());
+        assert!(matches!(app.pdfs[..], [Pane::Chat]));
         let ctx = egui::Context::default();
         crate::theme::install_fonts(&ctx);
         let input = egui::RawInput {
@@ -717,14 +707,16 @@ mod tests {
         };
         for _ in 0..3 {
             let mut out = ctx.run_ui(input.clone(), |ui| {
-                app.companion_panel(ui);
+                app.pdf_pane(ui);
                 app.companion_view(ui);
             });
             out.textures_delta.clear();
         }
-        assert!(app.companion_beside);
-        app.toggle_companion_beside();
-        assert!(!app.companion_beside);
+        assert!(app.companion_shown());
+        // pressed again while it shows: the chat tab closes, nothing else does
+        app.toggle_companion_tab();
+        assert!(!app.companion_shown());
+        assert!(app.pdfs.is_empty());
         let _ = fs::remove_dir_all(&v);
     }
 }
