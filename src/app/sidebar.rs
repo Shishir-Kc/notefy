@@ -123,6 +123,36 @@ impl Notefy {
 
     fn files_view(&mut self, ui: &mut egui::Ui) {
         let p = self.pal();
+        // Vault | Chat history, while Notefy AI's tab is open
+        let ai = self.view() == Some(View::Companion);
+        let w = ui.available_width() - 16.0;
+        if ai {
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for (label, chats) in [("Vault", false), ("Chat history", true)] {
+                    let on = self.side_chats == chats;
+                    let text =
+                        RichText::new(label)
+                            .size(13.0)
+                            .color(if on { p.text } else { p.muted });
+                    let b = egui::Button::new(text)
+                        .fill(if on { p.surface } else { Color32::TRANSPARENT })
+                        .stroke(Stroke::NONE)
+                        .corner_radius(6.0)
+                        .min_size(egui::vec2((w - 4.0) / 2.0, 28.0));
+                    if ui.add(b).clicked() {
+                        self.side_chats = chats;
+                    }
+                }
+            });
+        }
+        if ai && self.side_chats {
+            ui.add_space(4.0);
+            self.companion_history(ui);
+            return;
+        }
         // toolbar, centred like Obsidian's
         let w = ui.available_width();
         ui.allocate_ui_with_layout(

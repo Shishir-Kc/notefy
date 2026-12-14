@@ -79,6 +79,8 @@ pub(crate) struct Notefy {
     /// The sidebar was hidden by going narrow, so widening brings it back.
     auto_hidden: bool,
     side_view: SideView,
+    /// The files view shows the AI Companion's chat history instead of the vault.
+    side_chats: bool,
     /// File tree sorted Z→A instead of A→Z.
     sort_desc: bool,
     bookmarks: Vec<PathBuf>,
@@ -324,6 +326,7 @@ impl Notefy {
             narrow: false,
             auto_hidden: false,
             side_view: SideView::Files,
+            side_chats: false,
             sort_desc: false,
             bookmarks: load_paths("bookmarks"),
             picking: None,
@@ -489,6 +492,7 @@ impl Notefy {
         self.commit_title();
         self.save();
         self.vault = dir;
+        self.companion_new_chat();
         *self.watched.lock().unwrap_or_else(|e| e.into_inner()) = self.vault.clone();
         save_vault_config(&self.vault);
         self.expanded.clear();

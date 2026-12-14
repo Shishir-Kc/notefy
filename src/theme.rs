@@ -141,6 +141,7 @@ pub(crate) mod icon {
     pub const CLEAR: &str = "\u{eabf}";
     /// Your AI Companion.
     pub const SPARKLE: &str = "\u{ec10}";
+    pub const GEAR: &str = "\u{eb51}";
     /// GitHub Octicons "git-branch": the graph view.
     pub const GRAPH: &str = "\u{f418}";
 }

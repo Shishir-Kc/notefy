@@ -4,10 +4,12 @@
 //! engine is `crate::companion`.
 
 use super::pdf_pane::Pane;
-use super::widgets::icon_button;
+use super::widgets::{ICON_BTN, icon_button};
 use super::*;
 use crate::{
-    companion::{self, Access, Ask, Event, FileOp, Found, Provider, Running, Settings},
+    companion::{
+        self, Access, Ask, ChatInfo, Event, FileOp, Found, Keep, Provider, Running, Settings,
+    },
     icon,
 };
 use eframe::egui::{Align, Layout, RichText, TextEdit, vec2};
@@ -24,6 +26,20 @@ pub(crate) struct Companion {
     running: Option<Running>,
     /// The Claude Code / OpenCode conversation the chat continues.
     session: Option<String>,
+    /// The file this chat is kept in (`companion::save_chat`), once it has an answer.
+    chat_id: Option<String>,
+    /// The vault's past chats, last used first; `None` = read them (and `sessions`) again.
+    chats: Option<Vec<ChatInfo>>,
+    /// The vault's sessions (named groups of chats) and how long each keeps its chats.
+    sessions: Vec<(String, Option<Keep>)>,
+    /// Sessions folded in the history.
+    folded: std::collections::HashSet<String>,
+    /// The hours in the history's "Keep for …" fields.
+    keep_hours: u32,
+    /// The settings window is open (the gear in the chat history).
+    settings_open: bool,
+    /// The name being typed for a new session.
+    new_session: String,
     scroll_down: bool,
     /// "Good afternoon", over an empty chat.
     greeting: String,
@@ -61,6 +77,37 @@ struct OpCard {
     result: Option<Result<String, String>>,
 }
 
+impl Turn {
+    /// As kept in the chat's file (cards and the running state aren't).
+    fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "q": self.question,
+            "a": self.answer,
+            "activity": self.activity,
+            "error": self.error,
+            "by": self.by.map(Provider::key),
+        })
+    }
+
+    fn from_json(v: &serde_json::Value) -> Self {
+        let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
+        Turn {
+            question: s("q"),
+            answer: s("a"),
+            activity: v["activity"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|a| a.as_str().map(Into::into))
+                .collect(),
+            error: v["error"].as_str().map(Into::into),
+            done: true,
+            by: v["by"].as_str().and_then(Provider::from_key),
+            ..Default::default()
+        }
+    }
+}
+
 /// A permission request shown as an Allow / Deny card.
 struct Request {
     id: String,
@@ -82,6 +129,13 @@ impl Default for Companion {
             input: String::new(),
             running: None,
             session: None,
+            chat_id: None,
+            chats: None,
+            sessions: vec![],
+            folded: Default::default(),
+            keep_hours: 90 * 24,
+            settings_open: false,
+            new_session: String::new(),
             scroll_down: false,
             greeting: companion::greeting(),
             mention: vec![],
@@ -97,7 +151,6 @@ impl Default for Companion {
 enum Action {
     Send,
     Stop,
-    NewChat,
     Choose(Provider),
     Save(usize),
     Copy(usize),
@@ -121,8 +174,8 @@ impl Companion {
         self.finding = Some(companion::detect(move || ctx.request_repaint()));
     }
 
-    /// Take what arrived from the worker threads.
-    fn poll(&mut self) {
+    /// Take what arrived from the worker threads; `true` when an answer has just ended.
+    fn poll(&mut self) -> bool {
         if let Some(rx) = &self.finding
             && let Ok(f) = rx.try_recv()
         {
@@ -130,9 +183,11 @@ impl Companion {
             self.finding = None;
             self.fit_model();
         }
-        let Some(run) = &self.running else { return };
+        let Some(run) = &self.running else {
+            return false;
+        };
         let Some(turn) = self.chat.last_mut() else {
-            return;
+            return false;
         };
         while let Ok(e) = run.rx.try_recv() {
             self.scroll_down = true;
@@ -180,6 +235,7 @@ impl Companion {
         if turn.done {
             self.running = None;
         }
+        turn.done
     }
 
     /// Keep the chosen model one the provider offers: a stale or empty one becomes its first.
@@ -233,7 +289,9 @@ impl Notefy {
     /// widget ids).
     pub(crate) fn companion_ui(&mut self, ui: &mut egui::Ui, beside: bool) {
         let p = self.pal();
-        self.companion.poll();
+        if self.companion.poll() {
+            self.companion_keep();
+        }
         if self.companion.found.is_none() && self.companion.finding.is_none() {
             self.companion.detect(ui.ctx());
         }
@@ -253,15 +311,6 @@ impl Notefy {
         let tagging = self.companion_mentions(ui.ctx(), input_id);
         let vault = self.vault.clone();
         let c = &mut self.companion;
-
-        // a new chat, once there is one to leave
-        if !c.chat.is_empty() {
-            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                if icon_button(ui, icon::ADD, "New chat", false).clicked() {
-                    action = Some(Action::NewChat);
-                }
-            });
-        }
 
         // the chat and the composer share one centered column
         let col = ui.available_width().min(760.0);
@@ -342,12 +391,11 @@ impl Notefy {
                     r.stop();
                 }
             }
-            Some(Action::NewChat) => self.companion_new_chat(),
             Some(Action::Choose(pr)) => {
                 self.companion.settings = Settings {
                     provider: pr,
                     model: String::new(),
-                    access: self.companion.settings.access,
+                    ..self.companion.settings
                 };
                 self.companion.settings.save();
                 self.companion.fit_model();
@@ -460,11 +508,259 @@ impl Notefy {
         }
     }
 
-    fn companion_new_chat(&mut self) {
+    /// The sidebar's chat history: New chat and the auto-delete settings (gear), then this
+    /// vault's chats by session, last used first. A click opens one in Notefy AI's tab, a
+    /// right-click sets how long it is kept, its session, or deletes it.
+    pub(crate) fn companion_history(&mut self, ui: &mut egui::Ui) {
+        let p = self.pal();
+        let vault = self.vault.clone();
+        let c = &mut self.companion;
+        if c.chats.is_none() {
+            c.chats = Some(companion::list_chats(&vault, c.settings.auto_delete));
+            c.sessions = companion::load_sessions(&vault);
+        }
+        let chats = c.chats.clone().unwrap_or_default();
+        // sessions named by a chat but missing from the list still show
+        let mut sessions = c.sessions.clone();
+        for g in chats.iter().filter_map(|c| c.group.clone()) {
+            if !sessions.iter().any(|s| s.0 == g) {
+                sessions.push((g, None));
+            }
+        }
+        let now = std::time::SystemTime::now();
+        let current = c.chat_id.clone();
+        let mut act = None;
+        ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            let new = format!("{}  New chat", icon::ADD);
+            ui.allocate_ui(vec2(ui.available_width() - ICON_BTN - 12.0, 30.0), |ui| {
+                if history_row(ui, p, &new, "", false).clicked() {
+                    act = Some(Hist::New);
+                }
+            });
+            if icon_button(ui, icon::GEAR, "Notefy AI settings", c.settings_open).clicked() {
+                c.settings_open = true;
+            }
+        });
+        ui.add_space(4.0);
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                egui::Frame::new()
+                    .inner_margin(Margin::symmetric(8, 2))
+                    .show(ui, |ui| {
+                        if chats.is_empty() {
+                            ui.label(
+                                RichText::new("Your chats with the AI in this vault show here.")
+                                    .size(13.0)
+                                    .color(p.muted),
+                            );
+                        }
+                        let row = |ui: &mut egui::Ui,
+                                   ch: &ChatInfo,
+                                   of: Option<Keep>,
+                                   act: &mut Option<Hist>,
+                                   c: &mut Companion| {
+                            let on = current.as_deref() == Some(ch.id.as_str());
+                            let age = now.duration_since(ch.used).map_or(0, |d| d.as_secs());
+                            let when = match ch.keep {
+                                Some(Keep::Forever) => format!("{}  {}", icon::LOCK, ago(age)),
+                                _ => ago(age),
+                            };
+                            let r = history_row(ui, p, &ch.title, &when, on);
+                            let tip =
+                                match ch.keep.or(of).or(c.settings.auto_delete.map(Keep::Hours)) {
+                                    Some(Keep::Hours(h)) => {
+                                        let left = (h as u64).saturating_sub(age / 3600).max(1);
+                                        format!(
+                                            "Deleted in {} if unused (right-click to keep it)",
+                                            span(left as u32)
+                                        )
+                                    }
+                                    _ => "Kept".into(),
+                                };
+                            let r = r.on_hover_text(tip);
+                            if r.clicked() {
+                                *act = Some(Hist::Open(ch.id.clone()));
+                            }
+                            r.context_menu(|ui| chat_menu(ui, ch, &sessions, c, act));
+                        };
+                        for (name, keep) in &sessions {
+                            let inside: Vec<&ChatInfo> = chats
+                                .iter()
+                                .filter(|ch| ch.group.as_ref() == Some(name))
+                                .collect();
+                            let open = !c.folded.contains(name);
+                            let badge = match keep {
+                                Some(Keep::Forever) => format!("{}  {}", icon::LOCK, inside.len()),
+                                Some(Keep::Hours(h)) => format!("{} · {}", span(*h), inside.len()),
+                                None => inside.len().to_string(),
+                            };
+                            let chevron = if open {
+                                icon::CHEVRON_DOWN
+                            } else {
+                                icon::CHEVRON
+                            };
+                            let head = format!("{chevron}  {name}");
+                            let r = history_row(ui, p, &head, &badge, false);
+                            if r.clicked() {
+                                act = Some(Hist::Fold(name.clone()));
+                            }
+                            r.context_menu(|ui| session_menu(ui, name, *keep, c, &mut act));
+                            if open {
+                                ui.indent(("session", name), |ui| {
+                                    for ch in &inside {
+                                        row(ui, ch, *keep, &mut act, c);
+                                    }
+                                });
+                            }
+                        }
+                        if !sessions.is_empty() && chats.iter().any(|ch| ch.group.is_none()) {
+                            ui.add_space(6.0);
+                            ui.label(RichText::new("Other chats").size(12.0).color(p.muted));
+                        }
+                        for ch in chats.iter().filter(|ch| ch.group.is_none()) {
+                            row(ui, ch, None, &mut act, c);
+                        }
+                    });
+            });
+        if let Some(act) = act {
+            self.history_act(act);
+        }
+        if self.companion.settings_open {
+            settings_modal(ui.ctx(), p, &mut self.companion);
+        }
+    }
+
+    /// Apply what was done in the chat history.
+    fn history_act(&mut self, act: Hist) {
+        let vault = self.vault.clone();
+        let c = &mut self.companion;
+        let done = match act {
+            Hist::New => {
+                self.companion_new_chat();
+                self.open_view(View::Companion);
+                return;
+            }
+            Hist::Open(id) => {
+                if c.chat_id.as_ref() != Some(&id) {
+                    self.companion_open_chat(&id);
+                }
+                self.open_view(View::Companion);
+                return;
+            }
+            Hist::Fold(name) => {
+                if !c.folded.remove(&name) {
+                    c.folded.insert(name);
+                }
+                return;
+            }
+            Hist::Keep(id, k) => companion::set_chat(&vault, &id, Some(k), None),
+            Hist::Group(id, g) => {
+                if let Some(g) = &g
+                    && !c.sessions.iter().any(|s| &s.0 == g)
+                {
+                    c.sessions.push((g.clone(), None));
+                    let _ = companion::save_sessions(&vault, &c.sessions);
+                }
+                companion::set_chat(&vault, &id, None, Some(g.as_deref()))
+            }
+            Hist::Delete(id) => {
+                let r = companion::delete_chat(&vault, &id);
+                if c.chat_id.as_ref() == Some(&id) {
+                    c.chat_id = None; // the chat stays on screen, kept again by a new answer
+                }
+                r
+            }
+            Hist::SessionKeep(name, k) => {
+                match c.sessions.iter_mut().find(|s| s.0 == name) {
+                    Some(s) => s.1 = k,
+                    None => c.sessions.push((name, k)),
+                }
+                companion::save_sessions(&vault, &c.sessions)
+            }
+            Hist::SessionRemove(name) => {
+                c.sessions.retain(|s| s.0 != name);
+                let ids: Vec<String> = (c.chats.iter().flatten())
+                    .filter(|ch| ch.group.as_ref() == Some(&name))
+                    .map(|ch| ch.id.clone())
+                    .collect();
+                ids.iter()
+                    .try_for_each(|id| companion::set_chat(&vault, id, None, Some(None)))
+                    .and_then(|_| companion::save_sessions(&vault, &c.sessions))
+            }
+        };
+        c.chats = None;
+        if let Err(e) = done {
+            self.flash(format!("Can't change the chat history: {e}"));
+        }
+    }
+
+    /// Keep the chat in the vault's history (after each answer).
+    fn companion_keep(&mut self) {
+        let c = &mut self.companion;
+        let Some(first) = c.chat.first() else { return };
+        let title: String = first
+            .question
+            .lines()
+            .next()
+            .unwrap_or("")
+            .chars()
+            .take(80)
+            .collect();
+        let by = c
+            .chat
+            .last()
+            .and_then(|t| t.by)
+            .unwrap_or(c.settings.provider);
+        let id = c.chat_id.get_or_insert_with(|| {
+            let ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis());
+            ms.to_string()
+        });
+        let chat = serde_json::json!({
+            "title": title,
+            "provider": by.key(),
+            "session": c.session,
+            "turns": c.chat.iter().map(Turn::to_json).collect::<Vec<_>>(),
+        });
+        let kept = companion::save_chat(&self.vault, id, &chat);
+        c.chats = None;
+        if let Err(e) = kept {
+            self.flash(format!("Can't keep the chat: {e}"));
+        }
+    }
+
+    /// Bring back past chat `id`; its AI conversation goes on if the provider is the same.
+    fn companion_open_chat(&mut self, id: &str) {
+        let Some(chat) = companion::load_chat(&self.vault, id) else {
+            self.flash("That chat is gone");
+            self.companion.chats = None;
+            return;
+        };
+        let c = &mut self.companion;
+        c.running = None; // stops one that runs
+        c.chat = chat["turns"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(Turn::from_json)
+            .collect();
+        let same = chat["provider"].as_str() == Some(c.settings.provider.key());
+        c.session = chat["session"].as_str().filter(|_| same).map(Into::into);
+        c.chat_id = Some(id.to_string());
+        c.scroll_down = true;
+    }
+
+    /// An empty chat (also on switching vaults: chats belong to their vault).
+    pub(crate) fn companion_new_chat(&mut self) {
         let c = &mut self.companion;
         c.running = None; // stops it
         c.chat.clear();
         c.session = None;
+        c.chat_id = None;
+        c.chats = None;
         c.greeting = companion::greeting();
     }
 
@@ -949,6 +1245,320 @@ fn provider_menu(ui: &mut egui::Ui, p: &Palette, c: &Companion, action: &mut Opt
         });
 }
 
+/// What was done in the chat history, applied after drawing (`history_act`).
+enum Hist {
+    New,
+    Open(String),
+    /// Fold or unfold a session.
+    Fold(String),
+    /// How long chat `.0` is kept (`None` = like its session).
+    Keep(String, Option<Keep>),
+    /// Put chat `.0` in a session (`None` = in none); a new name makes the session.
+    Group(String, Option<String>),
+    Delete(String),
+    SessionKeep(String, Option<Keep>),
+    /// Remove a session; its chats stay, in no session.
+    SessionRemove(String),
+}
+
+/// The "Keep" rows of a chat's or a session's menu: forever, N days, or like the rest (`dflt`).
+fn keep_rows(
+    ui: &mut egui::Ui,
+    now: Option<Keep>,
+    hours: &mut u32,
+    dflt: &str,
+) -> Option<Option<Keep>> {
+    let mut out = None;
+    if ui
+        .radio(now == Some(Keep::Forever), "Keep forever")
+        .clicked()
+    {
+        out = Some(Some(Keep::Forever));
+    }
+    ui.horizontal(|ui| {
+        let on = matches!(now, Some(Keep::Hours(_)));
+        if ui.radio(on, "Keep for").clicked() {
+            out = Some(Some(Keep::Hours(*hours)));
+        }
+        if hours_field(ui, hours) && on {
+            out = Some(Some(Keep::Hours(*hours)));
+        }
+        ui.label("unused");
+    });
+    if ui.radio(now.is_none(), dflt).clicked() {
+        out = Some(None);
+    }
+    out
+}
+
+/// A chat's right-click menu: how long it is kept, its session, Delete.
+fn chat_menu(
+    ui: &mut egui::Ui,
+    ch: &ChatInfo,
+    sessions: &[(String, Option<Keep>)],
+    c: &mut Companion,
+    act: &mut Option<Hist>,
+) {
+    if let Some(Keep::Hours(h)) = ch.keep {
+        c.keep_hours = h;
+    }
+    let dflt = if ch.group.is_some() {
+        "Like its session"
+    } else {
+        "Like other chats"
+    };
+    if let Some(k) = keep_rows(ui, ch.keep, &mut c.keep_hours, dflt) {
+        *act = Some(Hist::Keep(ch.id.clone(), k));
+    }
+    ui.separator();
+    ui.menu_button("Move to session", |ui| {
+        for (name, _) in sessions {
+            let on = ch.group.as_ref() == Some(name);
+            if ui.radio(on, name).clicked() && !on {
+                *act = Some(Hist::Group(ch.id.clone(), Some(name.clone())));
+                ui.close();
+            }
+        }
+        if ch.group.is_some() && ui.button("Out of its session").clicked() {
+            *act = Some(Hist::Group(ch.id.clone(), None));
+            ui.close();
+        }
+        ui.separator();
+        let r = ui.add(
+            TextEdit::singleline(&mut c.new_session)
+                .hint_text("New session…")
+                .desired_width(160.0),
+        );
+        let name = c.new_session.trim().to_string();
+        if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !name.is_empty() {
+            *act = Some(Hist::Group(ch.id.clone(), Some(name)));
+            c.new_session.clear();
+            ui.close();
+        }
+    });
+    ui.separator();
+    if ui.button(format!("{}  Delete chat", icon::TRASH)).clicked() {
+        *act = Some(Hist::Delete(ch.id.clone()));
+        ui.close();
+    }
+}
+
+/// A session's right-click menu: how long its chats are kept, Remove.
+fn session_menu(
+    ui: &mut egui::Ui,
+    name: &str,
+    keep: Option<Keep>,
+    c: &mut Companion,
+    act: &mut Option<Hist>,
+) {
+    ui.label(RichText::new("Its chats:").small());
+    if let Some(Keep::Hours(h)) = keep {
+        c.keep_hours = h;
+    }
+    if let Some(k) = keep_rows(ui, keep, &mut c.keep_hours, "Like other chats") {
+        *act = Some(Hist::SessionKeep(name.to_string(), k));
+    }
+    ui.separator();
+    if ui.button("Remove session (its chats stay)").clicked() {
+        *act = Some(Hist::SessionRemove(name.to_string()));
+        ui.close();
+    }
+}
+
+/// "3 days", "12 hours", "1 day".
+fn span(hours: u32) -> String {
+    let (n, unit) = if hours.is_multiple_of(24) {
+        (hours / 24, "day")
+    } else {
+        (hours, "hour")
+    };
+    format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
+}
+
+/// A number and hours / days for a time in `hours`; `true` when changed.
+fn hours_field(ui: &mut egui::Ui, hours: &mut u32) -> bool {
+    let days = hours.is_multiple_of(24);
+    let (mut n, mut in_days) = if days {
+        (*hours / 24, true)
+    } else {
+        (*hours, false)
+    };
+    let mut changed = ui
+        .add(egui::DragValue::new(&mut n).range(1..=9999))
+        .changed();
+    let unit = if in_days { "days" } else { "hours" };
+    egui::ComboBox::from_id_salt(ui.next_auto_id())
+        .selected_text(unit)
+        .width(70.0)
+        .show_ui(ui, |ui| {
+            changed |= ui.selectable_value(&mut in_days, false, "hours").changed();
+            changed |= ui.selectable_value(&mut in_days, true, "days").changed();
+        });
+    if changed {
+        *hours = if in_days { n.saturating_mul(24) } else { n };
+    }
+    changed
+}
+
+/// Notefy AI's settings, in a window over the app: temporary chats (deleted after a while, or
+/// kept), and how each provider is signed in. Keys stay with the user's own CLIs.
+fn settings_modal(ctx: &egui::Context, p: &Palette, c: &mut Companion) {
+    let heading = |ui: &mut egui::Ui, t: &str| {
+        ui.add_space(14.0);
+        ui.label(RichText::new(t).strong().color(p.text));
+        ui.add_space(6.0);
+    };
+    let note = |ui: &mut egui::Ui, t: &str| {
+        ui.label(RichText::new(t).small().color(p.muted));
+    };
+    let modal = egui::Modal::new(egui::Id::unique("notefy-ai-settings"))
+        .frame(
+            egui::Frame::new()
+                .fill(p.panel)
+                .stroke(egui::Stroke::new(1.0, p.border))
+                .corner_radius(8)
+                .inner_margin(Margin::same(20)),
+        )
+        .show(ctx, |ui| {
+            ui.set_width(420.0_f32.min(ctx.content_rect().width() - 60.0));
+            ui.label(
+                RichText::new(format!("{}  Notefy AI settings", icon::GEAR))
+                    .size(16.0)
+                    .strong(),
+            );
+
+            heading(ui, "Temporary chats");
+            let s = &mut c.settings;
+            let mut on = s.auto_delete.is_some();
+            let mut hours = s.auto_delete.unwrap_or(30 * 24);
+            let mut changed = ui.checkbox(&mut on, "Delete chats I stop using").changed();
+            ui.add_enabled_ui(on, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add_space(24.0);
+                    ui.label("after");
+                    changed |= hours_field(ui, &mut hours);
+                    ui.label("unused");
+                });
+            });
+            note(
+                ui,
+                if on {
+                    "Chats and sessions you keep (right-click them in Chat history) stay."
+                } else {
+                    "Chats are kept until you delete them, except those you gave a time."
+                },
+            );
+            if changed {
+                s.auto_delete = on.then_some(hours);
+                s.save();
+                c.chats = None;
+            }
+
+            heading(ui, "Sign-in and API keys");
+            note(
+                ui,
+                "Notefy never stores keys: each provider uses its own sign-in, set up in a \
+                 terminal.",
+            );
+            ui.add_space(6.0);
+            for pr in Provider::ALL {
+                let there = c.found.as_ref().map(|f| f.has(pr));
+                let (state, color) = match there {
+                    None => ("Looking…", p.muted),
+                    Some(true) => ("Ready", p.text),
+                    Some(false) => ("Not set up", p.task[0]),
+                };
+                let how = match pr {
+                    Provider::Claude => {
+                        "Signs in with your Claude account: run `claude`, then `/login` to switch."
+                    }
+                    Provider::OpenCode => {
+                        "Add or change an API key with `opencode auth login`; \
+                         `opencode models` lists what it can use."
+                    }
+                    Provider::Local => {
+                        "Runs on this computer, no key: `ollama pull <model>` adds a model."
+                    }
+                };
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(pr.label()).color(p.text));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(RichText::new(state).small().color(color));
+                    });
+                });
+                ui.add(
+                    egui::Label::new(RichText::new(how).small().color(p.muted)).selectable(true),
+                );
+                ui.add_space(6.0);
+            }
+            ui.horizontal(|ui| {
+                if ui
+                    .button(format!("{}  Check again", icon::REFRESH))
+                    .clicked()
+                {
+                    c.found = None; // `companion_ui` looks again
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("Done").clicked() {
+                        c.settings_open = false;
+                    }
+                });
+            });
+        });
+    if modal.should_close() {
+        c.settings_open = false;
+    }
+}
+
+/// One row of the chat history: the title (cut with "…"), when, on the right.
+fn history_row(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    title: &str,
+    when: &str,
+    on: bool,
+) -> egui::Response {
+    let (rect, resp) =
+        ui.allocate_exact_size(vec2(ui.available_width(), 30.0), egui::Sense::click());
+    if on || resp.hovered() {
+        let fill = if on {
+            p.surface
+        } else {
+            p.surface.gamma_multiply(0.6)
+        };
+        ui.painter().rect_filled(rect, 6.0, fill);
+    }
+    let paint = ui.painter();
+    let when = paint.layout_no_wrap(when.into(), egui::FontId::proportional(11.5), p.muted);
+    let room = rect.width() - when.size().x - 28.0;
+    let color = if on {
+        p.text
+    } else {
+        p.text.gamma_multiply(0.85)
+    };
+    let title = super::widgets::truncated(ui, title, 13.5, color, room);
+    let y = |h: f32| rect.center().y - h / 2.0;
+    paint.galley(
+        egui::pos2(rect.left() + 8.0, y(title.size().y)),
+        title,
+        color,
+    );
+    let x = rect.right() - 8.0 - when.size().x;
+    paint.galley(egui::pos2(x, y(when.size().y)), when, p.muted);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// "5 min ago", "3 days ago".
+fn ago(secs: u64) -> String {
+    match secs {
+        0..60 => "Just now".into(),
+        60..3600 => format!("{} min ago", secs / 60),
+        3600..86400 => format!("{} h ago", secs / 3600),
+        86400..172800 => "Yesterday".into(),
+        _ => format!("{} days ago", secs / 86400),
+    }
+}
+
 /// What the AI may do: Read only, Edit notes, Ask first, YOLO (in red). A local model only reads.
 fn mode_menu(ui: &mut egui::Ui, p: &Palette, c: &Companion, action: &mut Option<Action>) {
     let now = c.access();
@@ -1419,6 +2029,53 @@ mod tests {
         let tabs = app.tabs.len();
         app.open_view(View::Companion);
         assert_eq!(app.tabs.len(), tabs);
+        let _ = fs::remove_dir_all(&v);
+    }
+
+    #[test]
+    fn spans_read_in_days_or_hours() {
+        assert_eq!(span(24), "1 day");
+        assert_eq!(span(720), "30 days");
+        assert_eq!(span(5), "5 hours");
+        assert_eq!(span(1), "1 hour");
+    }
+
+    #[test]
+    fn chats_are_kept_and_brought_back() {
+        let v = std::env::temp_dir().join(format!("notefy-chat-keep-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&v);
+        let mut app = Notefy::with_vault(v.clone());
+        app.companion.settings.provider = Provider::Claude;
+        app.companion.chat = vec![Turn {
+            question: "What is F?\nmore".into(),
+            answer: "ma".into(),
+            activity: vec!["Read A.md".into()],
+            by: Some(Provider::Claude),
+            done: true,
+            ..Default::default()
+        }];
+        app.companion.session = Some("s1".into());
+        app.companion_keep();
+        let id = app.companion.chat_id.clone().unwrap();
+        let kept = companion::list_chats(&v, Some(30));
+        assert_eq!(
+            (kept[0].id.as_str(), kept[0].title.as_str()),
+            (id.as_str(), "What is F?")
+        );
+
+        app.companion_new_chat();
+        assert!(app.companion.chat.is_empty() && app.companion.session.is_none());
+        app.companion_open_chat(&id);
+        let t = &app.companion.chat[0];
+        assert_eq!(
+            (t.answer.as_str(), t.activity.len(), t.done),
+            ("ma", 1, true)
+        );
+        assert_eq!(app.companion.session.as_deref(), Some("s1"));
+        // another provider can't go on with that conversation
+        app.companion.settings.provider = Provider::OpenCode;
+        app.companion_open_chat(&id);
+        assert_eq!(app.companion.session, None);
         let _ = fs::remove_dir_all(&v);
     }
 

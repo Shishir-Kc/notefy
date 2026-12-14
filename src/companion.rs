@@ -135,7 +135,7 @@ impl Provider {
         }
     }
 
-    fn key(self) -> &'static str {
+    pub(crate) fn key(self) -> &'static str {
         match self {
             Provider::Local => "local",
             Provider::Claude => "claude",
@@ -143,7 +143,7 @@ impl Provider {
         }
     }
 
-    fn from_key(s: &str) -> Option<Self> {
+    pub(crate) fn from_key(s: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|p| p.key() == s)
     }
 
@@ -170,6 +170,9 @@ pub(crate) struct Settings {
     /// Model name, one of `Found::models` (empty = not known yet: the provider's default).
     pub(crate) model: String,
     pub(crate) access: Access,
+    /// Temporary chats: those unused for this many hours are deleted (`None` = chats are kept),
+    /// unless kept (`Keep`).
+    pub(crate) auto_delete: Option<u32>,
 }
 
 impl Default for Settings {
@@ -178,6 +181,7 @@ impl Default for Settings {
             provider: Provider::Claude,
             model: String::new(),
             access: Access::Read,
+            auto_delete: Some(30 * 24),
         }
     }
 }
@@ -197,6 +201,7 @@ impl Settings {
                 "provider" => s.provider = Provider::from_key(v.trim()).unwrap_or(s.provider),
                 "model" => s.model = v.trim().to_string(),
                 "access" => s.access = Access::from_key(v.trim()).unwrap_or(s.access),
+                "auto_delete" => s.auto_delete = parse_hours(v.trim()),
                 _ => {}
             }
         }
@@ -205,16 +210,30 @@ impl Settings {
 
     fn format(&self) -> String {
         format!(
-            "provider = {}\nmodel = {}\naccess = {}\n",
+            "provider = {}\nmodel = {}\naccess = {}\nauto_delete = {}\n",
             self.provider.key(),
             self.model,
-            self.access.key()
+            self.access.key(),
+            self.auto_delete.map_or("off".into(), |h| format!("{h}h"))
         )
     }
 
     pub(crate) fn save(&self) {
         write_config(config_file("companion"), &self.format());
     }
+}
+
+/// `12h` = 12, `30d` or `30` = 720 hours; anything else (`off`, 0) is `None`.
+fn parse_hours(v: &str) -> Option<u32> {
+    let (n, per) = match v.strip_suffix('h') {
+        Some(n) => (n, 1),
+        None => (v.strip_suffix('d').unwrap_or(v), 24),
+    };
+    n.trim()
+        .parse::<u32>()
+        .ok()
+        .map(|n| n.saturating_mul(per))
+        .filter(|h| *h > 0)
 }
 
 /// Which providers this computer has.
@@ -969,6 +988,179 @@ pub(crate) fn in_vault(vault: &Path, rel: &str) -> Option<PathBuf> {
     plain.then(|| vault.join(p))
 }
 
+/// Where this vault's chats are kept: one JSON file each, named by when it started (ms).
+fn chats_dir(vault: &Path) -> PathBuf {
+    vault.join(".notefy/companion/chats")
+}
+
+/// How long a chat, or the chats of a session, are kept after they were last used.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Keep {
+    Forever,
+    Hours(u32),
+}
+
+impl Keep {
+    /// `"forever"`, `"<hours>h"` (a bare number is days), or `null` (= the default).
+    fn to_json(k: Option<Keep>) -> Value {
+        match k {
+            None => Value::Null,
+            Some(Keep::Forever) => "forever".into(),
+            Some(Keep::Hours(h)) => format!("{h}h").into(),
+        }
+    }
+
+    fn from_json(v: &Value) -> Option<Keep> {
+        if v == "forever" {
+            return Some(Keep::Forever);
+        }
+        let text = v.as_u64().map(|d| d.to_string());
+        parse_hours(v.as_str().or(text.as_deref())?).map(Keep::Hours)
+    }
+}
+
+/// A kept chat, as the history lists it.
+#[derive(Clone, Debug)]
+pub(crate) struct ChatInfo {
+    pub(crate) id: String,
+    pub(crate) title: String,
+    /// The session (the user's group of chats) it is in.
+    pub(crate) group: Option<String>,
+    /// Its own keep, over its session's and the default.
+    pub(crate) keep: Option<Keep>,
+    /// When it was last used (its file's time).
+    pub(crate) used: std::time::SystemTime,
+}
+
+/// Keep chat `id`: `{"title", "provider", "session", "turns"}`, with the `keep` and `group` the
+/// user gave it (`set_chat`).
+pub(crate) fn save_chat(vault: &Path, id: &str, chat: &Value) -> std::io::Result<()> {
+    let dir = chats_dir(vault);
+    fs::create_dir_all(&dir)?;
+    let mut chat = chat.clone();
+    if let Some(old) = load_chat(vault, id) {
+        for k in ["keep", "group"] {
+            chat[k] = old[k].clone();
+        }
+    }
+    fs::write(dir.join(format!("{id}.json")), chat.to_string())
+}
+
+/// Chat `id` of this vault, as `save_chat` kept it.
+pub(crate) fn load_chat(vault: &Path, id: &str) -> Option<Value> {
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let text = fs::read_to_string(chats_dir(vault).join(format!("{id}.json"))).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// Set how long chat `id` is kept (`None` = like its session) or its session (`None` = none).
+pub(crate) fn set_chat(
+    vault: &Path,
+    id: &str,
+    keep: Option<Option<Keep>>,
+    group: Option<Option<&str>>,
+) -> std::io::Result<()> {
+    let mut chat = load_chat(vault, id).ok_or(std::io::ErrorKind::NotFound)?;
+    if let Some(k) = keep {
+        chat["keep"] = Keep::to_json(k);
+    }
+    if let Some(g) = group {
+        chat["group"] = g.map_or(Value::Null, Value::from);
+    }
+    fs::write(
+        chats_dir(vault).join(format!("{id}.json")),
+        chat.to_string(),
+    )
+}
+
+pub(crate) fn delete_chat(vault: &Path, id: &str) -> std::io::Result<()> {
+    if load_chat(vault, id).is_none() {
+        return Err(std::io::ErrorKind::NotFound.into());
+    }
+    fs::remove_file(chats_dir(vault).join(format!("{id}.json")))
+}
+
+/// The user's sessions (named groups of chats), in order, with how long each keeps its chats
+/// (`None` = like chats outside one).
+pub(crate) fn load_sessions(vault: &Path) -> Vec<(String, Option<Keep>)> {
+    let path = vault.join(".notefy/companion/sessions.json");
+    let v: Value = fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| Some((s["name"].as_str()?.to_string(), Keep::from_json(&s["keep"]))))
+        .collect()
+}
+
+pub(crate) fn save_sessions(
+    vault: &Path,
+    sessions: &[(String, Option<Keep>)],
+) -> std::io::Result<()> {
+    let v: Vec<Value> = sessions
+        .iter()
+        .map(|(n, k)| json!({"name": n, "keep": Keep::to_json(*k)}))
+        .collect();
+    let dir = vault.join(".notefy/companion");
+    fs::create_dir_all(&dir)?;
+    fs::write(dir.join("sessions.json"), Value::from(v).to_string())
+}
+
+/// Is a chat unused for `age_hours` past its time? Its own keep counts, else its session's, else
+/// the default hours (`None` = temporary chats are off).
+pub(crate) fn expired(
+    own: Option<Keep>,
+    session: Option<Keep>,
+    default: Option<u32>,
+    age_hours: u64,
+) -> bool {
+    match own.or(session).or(default.map(Keep::Hours)) {
+        Some(Keep::Hours(h)) => age_hours >= h as u64,
+        _ => false,
+    }
+}
+
+/// This vault's chats, last used first. Those past their time (`expired`, `default` hours)
+/// are deleted first.
+pub(crate) fn list_chats(vault: &Path, default: Option<u32>) -> Vec<ChatInfo> {
+    let sessions = load_sessions(vault);
+    let now = std::time::SystemTime::now();
+    let mut out: Vec<ChatInfo> = fs::read_dir(chats_dir(vault))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let id = name.strip_suffix(".json")?;
+            let chat = load_chat(vault, id)?;
+            let used = e.metadata().and_then(|m| m.modified()).unwrap_or(now);
+            let info = ChatInfo {
+                id: id.to_string(),
+                title: chat["title"].as_str()?.to_string(),
+                group: chat["group"].as_str().map(Into::into),
+                keep: Keep::from_json(&chat["keep"]),
+                used,
+            };
+            let of_session = sessions
+                .iter()
+                .find(|s| Some(&s.0) == info.group.as_ref())
+                .and_then(|s| s.1);
+            let age = now.duration_since(used).map_or(0, |d| d.as_secs() / 3600);
+            if expired(info.keep, of_session, default, age) {
+                let _ = fs::remove_file(e.path());
+                return None;
+            }
+            Some(info)
+        })
+        .collect();
+    out.sort_by_key(|c| std::cmp::Reverse(c.used));
+    out
+}
+
 /// Is `p` really in the vault, symlinks followed? (It must exist.)
 pub(crate) fn vault_holds(vault: &Path, p: &Path) -> bool {
     match (vault.canonicalize(), p.canonicalize()) {
@@ -1486,8 +1678,24 @@ mod tests {
             provider: Provider::OpenCode,
             model: "anthropic/claude-sonnet-5".into(),
             access: Access::Ask,
+            auto_delete: Some(12),
         };
         assert_eq!(Settings::parse(&s.format()), s);
+        let off = Settings {
+            auto_delete: None,
+            ..Settings::default()
+        };
+        assert_eq!(Settings::parse(&off.format()), off);
+        assert_eq!(Settings::default().auto_delete, Some(720));
+        for (text, hours) in [
+            ("30", Some(720)),
+            ("2d", Some(48)),
+            ("5h", Some(5)),
+            ("off", None),
+            ("0", None),
+        ] {
+            assert_eq!(parse_hours(text), hours, "{text}");
+        }
         assert_eq!(Settings::parse("provider = nope\n"), Settings::default());
     }
 
@@ -1630,6 +1838,99 @@ mod tests {
         ] {
             assert_eq!(in_vault(v, bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn chats_are_kept_per_vault() {
+        let v = std::env::temp_dir().join(format!("notefy-chats-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&v);
+        assert!(list_chats(&v, Some(30)).is_empty());
+        save_chat(&v, "1700000000000", &json!({"title": "Old"})).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        save_chat(&v, "1800000000000", &json!({"title": "New", "turns": []})).unwrap();
+        fs::write(chats_dir(&v).join("../x.json"), "{}").unwrap(); // not a chat
+        let titles = |v: &Path| -> Vec<String> {
+            list_chats(v, Some(30))
+                .into_iter()
+                .map(|c| c.title)
+                .collect()
+        };
+        assert_eq!(titles(&v), ["New", "Old"]);
+        assert_eq!(load_chat(&v, "1800000000000").unwrap()["turns"], json!([]));
+        assert!(list_chats(&v.join("other"), Some(30)).is_empty());
+        assert!(load_chat(&v, "../x").is_none());
+
+        // its keep and session survive the next answer
+        set_chat(
+            &v,
+            "1700000000000",
+            Some(Some(Keep::Forever)),
+            Some(Some("Physics")),
+        )
+        .unwrap();
+        save_chat(&v, "1700000000000", &json!({"title": "Old", "turns": [1]})).unwrap();
+        let old = list_chats(&v, Some(30))
+            .into_iter()
+            .find(|c| c.title == "Old")
+            .unwrap();
+        assert_eq!(
+            (old.keep, old.group.as_deref()),
+            (Some(Keep::Forever), Some("Physics"))
+        );
+
+        save_sessions(
+            &v,
+            &[
+                ("Physics".into(), Some(Keep::Hours(7))),
+                ("Misc".into(), None),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            load_sessions(&v)[0],
+            ("Physics".into(), Some(Keep::Hours(7)))
+        );
+        delete_chat(&v, "1800000000000").unwrap();
+        assert_eq!(titles(&v), ["Old"]);
+
+        // unused for 40 days: deleted, unless kept or auto-delete is off
+        let age = |id: &str| {
+            let f = fs::File::options()
+                .write(true)
+                .open(chats_dir(&v).join(format!("{id}.json")));
+            let then = std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 86400);
+            f.unwrap().set_modified(then).unwrap();
+        };
+        save_chat(&v, "1900000000000", &json!({"title": "Stale"})).unwrap();
+        age("1900000000000");
+        age("1700000000000"); // "Old", kept forever
+        assert_eq!(list_chats(&v, None).len(), 2);
+        assert_eq!(titles(&v), ["Old"]);
+        assert!(load_chat(&v, "1900000000000").is_none());
+        let _ = fs::remove_dir_all(&v);
+    }
+
+    #[test]
+    fn chats_expire_by_their_keep() {
+        let d = Some(30 * 24);
+        assert!(!expired(None, None, d, 719));
+        assert!(expired(None, None, d, 720));
+        assert!(!expired(None, None, None, 99999)); // temporary chats off
+        assert!(!expired(None, Some(Keep::Forever), d, 99999)); // its session is kept
+        assert!(expired(None, Some(Keep::Hours(12)), d, 12));
+        assert!(!expired(
+            Some(Keep::Hours(90 * 24)),
+            Some(Keep::Hours(7)),
+            d,
+            60 * 24
+        )); // its own wins
+        assert!(!expired(Some(Keep::Forever), None, d, 99999));
+        assert!(expired(Some(Keep::Hours(5)), None, None, 6)); // its own time, even with it off
+        assert_eq!(Keep::from_json(&json!(2)), Some(Keep::Hours(48))); // days, as kept before
+        assert_eq!(
+            Keep::from_json(&Keep::to_json(Some(Keep::Hours(5)))),
+            Some(Keep::Hours(5))
+        );
     }
 
     #[test]
