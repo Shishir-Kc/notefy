@@ -34,6 +34,7 @@ impl Notefy {
             .map(|t| match t.view {
                 Some(View::Graph) => "Graph".into(),
                 Some(View::Todo) => "TO-DO".into(),
+                Some(View::Companion) => "AI Companion".into(),
                 Some(View::Code) => t
                     .path
                     .as_ref()
@@ -89,6 +90,7 @@ impl Notefy {
         let tab = &self.tabs[self.active];
         let (can_back, can_fwd) = (!tab.back.is_empty(), !tab.fwd.is_empty());
         let (mut back, mut fwd, mut bookmark, mut delete) = (false, false, false, false);
+        let mut ai = false;
         let mut read = false;
         let reading = self.reading();
         let mut pick_image = false;
@@ -205,6 +207,14 @@ impl Notefy {
                     "Bookmark this note"
                 };
                 bookmark = icon_button(ui, icon::BOOKMARK, tip, marked).clicked();
+                let on = self.companion_shown();
+                ai = icon_button(
+                    ui,
+                    icon::SPARKLE,
+                    "Ask the AI Companion beside this note",
+                    on,
+                )
+                .clicked();
                 let tip = if reading {
                     "Reading mode — click to edit (Ctrl+E)"
                 } else {
@@ -219,6 +229,9 @@ impl Notefy {
         }
         if bookmark {
             self.toggle_bookmark();
+        }
+        if ai {
+            self.toggle_companion_tab();
         }
         if read {
             self.toggle_reading();

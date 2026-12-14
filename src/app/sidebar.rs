@@ -156,6 +156,10 @@ impl Notefy {
                 if icon_button(ui, icon::TODO, "TO-DO: your tasks", todo).clicked() {
                     self.open_view(View::Todo);
                 }
+                let ai = self.view() == Some(View::Companion);
+                if icon_button(ui, icon::SPARKLE, "Your AI Companion", ai).clicked() {
+                    self.open_view(View::Companion);
+                }
                 let any_open = !self.expanded.is_empty();
                 let (ic, tip) = if any_open {
                     (icon::COLLAPSE_ALL, "Collapse all")

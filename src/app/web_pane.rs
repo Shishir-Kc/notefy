@@ -127,7 +127,7 @@ impl Notefy {
             let pane = match at {
                 Some(i) => match &mut self.pdfs[i] {
                     Pane::Web(w) => Some(w),
-                    Pane::Pdf(_) => None,
+                    Pane::Pdf(_) | Pane::Chat => None,
                 },
                 None => self.guide.as_mut().filter(|w| w.key == key),
             };
@@ -739,7 +739,7 @@ mod tests {
         fn web(app: &Notefy) -> &WebPane {
             match &app.pdfs[app.pdf_at] {
                 Pane::Web(w) => w,
-                Pane::Pdf(_) => panic!("no website"),
+                Pane::Pdf(_) | Pane::Chat => panic!("no website"),
             }
         }
         let until = |app: &mut Notefy, what: &str, ok: &dyn Fn(&Notefy) -> bool| {

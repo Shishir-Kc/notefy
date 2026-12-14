@@ -8,6 +8,7 @@ mod app;
 mod browser;
 mod cloud;
 mod code;
+mod companion;
 mod config;
 mod gestures;
 mod keybinds;

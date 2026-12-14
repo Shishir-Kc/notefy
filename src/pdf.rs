@@ -118,6 +118,22 @@ pub(crate) fn open(path: PathBuf, wake: impl Fn() + Send + 'static) -> Doc {
     Doc { tx, rx }
 }
 
+/// The text of a PDF's first `max_pages` pages, a page per block (`None` = unreadable).
+/// Slow on a big file: call it from a worker thread with a big stack, like `open` does.
+pub(crate) fn read_text(path: &std::path::Path, max_pages: usize) -> Option<String> {
+    let bytes = fs::read(path).ok()?;
+    let pdf = safely(|| Pdf::new(Arc::new(bytes)))?.ok()?;
+    let pages = safely(|| pdf.pages().len())?;
+    let mut out = String::new();
+    for page in 0..pages.min(max_pages) {
+        let chars = safely(|| read(&pdf, page)).unwrap_or_default();
+        out.push_str(&format!("--- page {} ---\n", page + 1));
+        out.push_str(text_of(&chars, 0..chars.len()).trim());
+        out.push_str("\n\n");
+    }
+    Some(out)
+}
+
 /// A broken file must not take the app down.
 fn safely<T>(f: impl FnOnce() -> T) -> Option<T> {
     catch_unwind(AssertUnwindSafe(f)).ok()
