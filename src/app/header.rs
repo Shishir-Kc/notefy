@@ -34,6 +34,7 @@ impl Notefy {
             .map(|t| match t.view {
                 Some(View::Graph) => "Graph".into(),
                 Some(View::Todo) => "TO-DO".into(),
+                Some(View::Companion) => "AI Companion".into(),
                 Some(View::Code) => t
                     .path
                     .as_ref()

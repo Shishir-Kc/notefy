@@ -3,6 +3,7 @@
 
 mod canvas;
 mod code;
+mod companion;
 mod dialogs;
 mod downloads;
 mod editor;
@@ -199,6 +200,8 @@ pub(crate) struct Notefy {
     update: Option<updates::UpdateDialog>,
     /// Share dialog (`Some` = open).
     share: Option<share::ShareDialog>,
+    /// Your AI Companion's chat (its tab is `View::Companion`).
+    companion: companion::Companion,
 }
 
 /// What a tab shows that is no note.
@@ -210,6 +213,8 @@ enum View {
     Canvas,
     /// A code file (`codes/python/x.py`, `codes/java/X.java`) in the code editor.
     Code,
+    /// Your AI Companion: a chat about the vault (`companion.rs`).
+    Companion,
 }
 
 /// One editor tab: the note it shows (`None` = empty "New tab") and its own history.
@@ -384,6 +389,7 @@ impl Notefy {
             code_gaps: Default::default(),
             code_action: None,
             code_input: String::new(),
+            companion: Default::default(),
         };
         app.reload_tasks();
         app.refresh();
@@ -576,7 +582,7 @@ impl Notefy {
             Some(View::Graph) => self.build_graph(),
             Some(View::Todo) => self.reload_tasks(),
             Some(View::Canvas) => self.canvas = canvas::Board::open(&self.buffer),
-            Some(View::Code) | None => {}
+            Some(View::Code | View::Companion) | None => {}
         }
     }
 
@@ -1209,6 +1215,8 @@ impl eframe::App for Notefy {
                     self.canvas_view(ui);
                 } else if self.view() == Some(View::Code) {
                     self.code_view(ui);
+                } else if self.view() == Some(View::Companion) {
+                    self.companion_view(ui);
                 } else if self.current.is_some() {
                     if self.find_bar {
                         egui::Panel::top("find-bar")
