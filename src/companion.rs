@@ -1440,7 +1440,7 @@ pub(crate) fn save_answer(
     fs::create_dir_all(&dir)?;
     let base = note_name(question);
     let body = format!(
-        "# {}\n\n{}\n\n*From Your AI Companion ({}).*\n",
+        "# {}\n\n{}\n\n*From Notefy AI ({}).*\n",
         question.lines().next().unwrap_or("").trim(),
         answer.trim(),
         by.label()

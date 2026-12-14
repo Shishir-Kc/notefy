@@ -43,7 +43,7 @@ impl Pane {
                 name.to_string_lossy().into_owned()
             }
             Pane::Web(w) => w.title().into(),
-            Pane::Chat => "AI Companion".into(),
+            Pane::Chat => "Notefy AI".into(),
         }
     }
 }
@@ -211,9 +211,7 @@ impl Notefy {
                             Vec2::splat(ICON_BTN),
                         );
                         let on = self.companion_shown();
-                        if icon_button_at(ui, ai, icon::SPARKLE, "Ask the AI Companion", on)
-                            .clicked()
-                        {
+                        if icon_button_at(ui, ai, icon::SPARKLE, "Ask Notefy AI", on).clicked() {
                             self.toggle_companion_tab();
                         }
                     });

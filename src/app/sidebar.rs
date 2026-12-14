@@ -157,7 +157,7 @@ impl Notefy {
                     self.open_view(View::Todo);
                 }
                 let ai = self.view() == Some(View::Companion);
-                if icon_button(ui, icon::SPARKLE, "Your AI Companion", ai).clicked() {
+                if icon_button(ui, icon::SPARKLE, "Notefy AI", ai).clicked() {
                     self.open_view(View::Companion);
                 }
                 let any_open = !self.expanded.is_empty();

@@ -1,4 +1,4 @@
-//! "Your AI Companion", in a tab of its own: a chat with a local model, Claude (Claude Code) or
+//! "Notefy AI", in a tab of its own: a chat with a local model, Claude (Claude Code) or
 //! OpenCode about the whole vault. What it may do is the mode (`Access`: read only, edit notes,
 //! ask first with Allow / Deny cards, YOLO); "Save as note" turns an answer into a note. The
 //! engine is `crate::companion`.

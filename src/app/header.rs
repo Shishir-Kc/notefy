@@ -34,7 +34,7 @@ impl Notefy {
             .map(|t| match t.view {
                 Some(View::Graph) => "Graph".into(),
                 Some(View::Todo) => "TO-DO".into(),
-                Some(View::Companion) => "AI Companion".into(),
+                Some(View::Companion) => "Notefy AI".into(),
                 Some(View::Code) => t
                     .path
                     .as_ref()
@@ -208,13 +208,7 @@ impl Notefy {
                 };
                 bookmark = icon_button(ui, icon::BOOKMARK, tip, marked).clicked();
                 let on = self.companion_shown();
-                ai = icon_button(
-                    ui,
-                    icon::SPARKLE,
-                    "Ask the AI Companion beside this note",
-                    on,
-                )
-                .clicked();
+                ai = icon_button(ui, icon::SPARKLE, "Ask Notefy AI beside this note", on).clicked();
                 let tip = if reading {
                     "Reading mode — click to edit (Ctrl+E)"
                 } else {
