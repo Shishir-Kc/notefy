@@ -428,13 +428,13 @@ pub(crate) fn opencode_dir() -> PathBuf {
 
 /// Flags for `opencode run` (the question goes in on stdin). Without `--auto` it also refuses
 /// whatever would need an approval.
-pub(crate) fn opencode_args(dir: &Path, model: &str, session: Option<&str>) -> Vec<String> {
+pub(crate) fn opencode_args(model: &str, session: Option<&str>) -> Vec<String> {
     let mut args = vec![
         "run".to_string(),
         "--format".into(),
         "json".into(),
-        "--dir".into(),
-        dir.to_string_lossy().into_owned(),
+        // a private server: the shared background one wouldn't get our read-only config (env)
+        "--standalone".into(),
         "--agent".into(),
         "notefy".into(),
     ];
@@ -455,10 +455,7 @@ fn ask_agent(
 ) -> Result<(), String> {
     let (name, args) = match a.provider {
         Provider::Claude => ("claude", claude_args(&a.model, a.session.as_deref())),
-        _ => (
-            "opencode",
-            opencode_args(&opencode_dir(), &a.model, a.session.as_deref()),
-        ),
+        _ => ("opencode", opencode_args(&a.model, a.session.as_deref())),
     };
     update_pdf_texts(&a.vault, |n| {
         send(Event::Activity(format!("Reading {n} new PDFs")));
@@ -1059,11 +1056,16 @@ mod tests {
             assert_eq!(outside["*"], "deny");
             assert_eq!(outside["/home/u/notes/*"], "allow");
         }
-        let a = opencode_args(Path::new("/run"), "", Some("ses_1"));
+        let a = opencode_args("", Some("ses_1"));
         assert_eq!(
-            a[..7],
+            a[..6],
             [
-                "run", "--format", "json", "--dir", "/run", "--agent", "notefy"
+                "run",
+                "--format",
+                "json",
+                "--standalone",
+                "--agent",
+                "notefy"
             ]
             .map(String::from)
         );
