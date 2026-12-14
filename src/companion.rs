@@ -537,6 +537,9 @@ fn prompt(a: &Ask, with_system: bool) -> String {
             a.access.rules()
         ));
     }
+    if a.provider == Provider::OpenCode && matches!(a.access, Access::Edit | Access::Ask) {
+        p.push_str(&format!("({OPENCODE_FILE_OPS})\n\n"));
+    }
     if let Some(n) = &a.open_note {
         p.push_str(&format!("(The note open in Notefy is `{n}`.)\n\n"));
     }
@@ -904,6 +907,74 @@ fn outside_vault(tool: &str, input: &Value, vault: &Path) -> bool {
             });
             !norm(&vault.join(p)).starts_with(&vault)
         })
+}
+
+/// OpenCode can't be kept to the vault when it runs commands, so instead of `mkdir` and `mv` it
+/// writes these lines and Notefy shows each as a card the user approves (`take_file_ops`).
+const OPENCODE_FILE_OPS: &str = "Commands don't run here. To make a folder or to move a file or \
+folder, put each on its own line in your answer, paths relative to the vault, and Notefy asks \
+the user to approve it:\n`notefy-folder: <new folder>`\n`notefy-move: <file or folder> -> \
+<folder it goes into, `.` for the vault itself>`\nThey happen only after you have answered, so \
+don't check for them; say what you asked for.";
+
+/// A folder or move the AI asked for (OpenCode), done by Notefy once the user approves.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum FileOp {
+    /// Make this folder (and the ones above it).
+    Folder(String),
+    /// Move `.0` into the folder `.1` (`.` = the vault).
+    Move(String, String),
+}
+
+/// Take the `notefy-folder:` / `notefy-move:` lines out of an answer.
+pub(crate) fn take_file_ops(answer: &mut String) -> Vec<FileOp> {
+    let mut ops = vec![];
+    let mut kept = vec![];
+    for line in answer.lines() {
+        let l = line.trim().trim_matches('`').trim();
+        let op = if let Some(p) = l.strip_prefix("notefy-folder:") {
+            Some(FileOp::Folder(p.trim().into()))
+        } else {
+            l.strip_prefix("notefy-move:")
+                .and_then(|m| m.split_once("->"))
+                .map(|(a, b)| FileOp::Move(a.trim().into(), b.trim().into()))
+        };
+        match op {
+            Some(op) => ops.push(op),
+            None => kept.push(line),
+        }
+    }
+    if !ops.is_empty() {
+        *answer = kept.join("\n");
+    }
+    ops
+}
+
+/// `rel` in the vault, or `None` if it would leave it, or touch a hidden file or folder
+/// (`.notefy`, `.git`). `.` is the vault itself. Judged by the words only: `vault_holds`
+/// checks where it really is.
+pub(crate) fn in_vault(vault: &Path, rel: &str) -> Option<PathBuf> {
+    let rel = rel
+        .trim()
+        .trim_matches(['"', '\''])
+        .trim_end_matches(['/', '\\']);
+    if rel == "." || rel.is_empty() {
+        return Some(vault.to_path_buf());
+    }
+    let p = Path::new(rel);
+    let plain = p.components().all(|c| match c {
+        std::path::Component::Normal(n) => !n.to_string_lossy().starts_with('.'),
+        _ => false,
+    });
+    plain.then(|| vault.join(p))
+}
+
+/// Is `p` really in the vault, symlinks followed? (It must exist.)
+pub(crate) fn vault_holds(vault: &Path, p: &Path) -> bool {
+    match (vault.canonicalize(), p.canonicalize()) {
+        (Ok(v), Ok(p)) => p.starts_with(v),
+        _ => false,
+    }
 }
 
 /// The end of an error output, for the chat.
@@ -1519,6 +1590,46 @@ mod tests {
                 input: json!({"command": "rm a.md"}),
             }]
         );
+    }
+
+    #[test]
+    fn file_ops_are_taken_and_kept_in_the_vault() {
+        let mut a = "Done.\nnotefy-folder: Physics/Waves\n`notefy-move: A.md -> Physics`\n\
+                     notefy-move: Old -> .\nBye."
+            .to_string();
+        let ops = take_file_ops(&mut a);
+        assert_eq!(a, "Done.\nBye.");
+        assert_eq!(
+            ops,
+            [
+                FileOp::Folder("Physics/Waves".into()),
+                FileOp::Move("A.md".into(), "Physics".into()),
+                FileOp::Move("Old".into(), ".".into()),
+            ]
+        );
+        let mut plain = "No ops here.".to_string();
+        assert!(take_file_ops(&mut plain).is_empty());
+
+        let v = Path::new("/n");
+        assert_eq!(
+            in_vault(v, "Physics/A.md"),
+            Some(PathBuf::from("/n/Physics/A.md"))
+        );
+        assert_eq!(in_vault(v, "."), Some(PathBuf::from("/n")));
+        assert_eq!(
+            in_vault(v, "\"My Notes/\""),
+            Some(PathBuf::from("/n/My Notes"))
+        );
+        for bad in [
+            "../x",
+            "/etc",
+            "a/../../x",
+            ".notefy/tasks.md",
+            "a/.git",
+            "./a",
+        ] {
+            assert_eq!(in_vault(v, bad), None, "{bad}");
+        }
     }
 
     #[test]

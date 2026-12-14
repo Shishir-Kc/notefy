@@ -7,7 +7,7 @@ use super::pdf_pane::Pane;
 use super::widgets::icon_button;
 use super::*;
 use crate::{
-    companion::{self, Access, Ask, Event, Found, Provider, Running, Settings},
+    companion::{self, Access, Ask, Event, FileOp, Found, Provider, Running, Settings},
     icon,
 };
 use eframe::egui::{Align, Layout, RichText, TextEdit, vec2};
@@ -51,6 +51,14 @@ struct Turn {
     by: Option<Provider>,
     /// What Claude Code asked to do (Ask mode), in order.
     requests: Vec<Request>,
+    /// Folders and moves OpenCode asked for, each done by Notefy on a click.
+    ops: Vec<OpCard>,
+}
+
+/// A folder or move to approve: `None` until clicked, then what happened.
+struct OpCard {
+    op: FileOp,
+    result: Option<Result<String, String>>,
 }
 
 /// A permission request shown as an Allow / Deny card.
@@ -100,6 +108,8 @@ enum Action {
     Mode(Access),
     /// Request `.0` of the running turn was allowed (`true`) or denied.
     Answer(usize, bool),
+    /// Folder / move `.1` of turn `.0` was approved (`true`) or skipped.
+    FileOp(usize, usize, bool),
     /// A link in an answer was clicked.
     Link(crate::live::LinkHit),
 }
@@ -152,6 +162,12 @@ impl Companion {
                         && let Some(all) = all
                     {
                         turn.answer = all;
+                    }
+                    if turn.by == Some(Provider::OpenCode) {
+                        turn.ops = companion::take_file_ops(&mut turn.answer)
+                            .into_iter()
+                            .map(|op| OpCard { op, result: None })
+                            .collect();
                     }
                     turn.done = true;
                 }
@@ -365,7 +381,82 @@ impl Notefy {
                     r.allowed = Some(allow);
                 }
             }
+            Some(Action::FileOp(i, j, yes)) => self.companion_file_op(i, j, yes),
             None => {}
+        }
+    }
+
+    /// Do (or skip) folder / move `j` of turn `i`, once.
+    fn companion_file_op(&mut self, i: usize, j: usize, yes: bool) {
+        let Some(op) = (self.companion.chat.get(i).and_then(|t| t.ops.get(j)))
+            .filter(|c| c.result.is_none())
+            .map(|c| c.op.clone())
+        else {
+            return;
+        };
+        let result = if yes {
+            self.file_op(&op)
+        } else {
+            Ok("Skipped".into())
+        };
+        if let Some(c) = self
+            .companion
+            .chat
+            .get_mut(i)
+            .and_then(|t| t.ops.get_mut(j))
+        {
+            c.result = Some(result);
+        }
+    }
+
+    /// Make a folder or move something for the AI, never outside the vault (symlinks followed),
+    /// into a hidden folder, or over a file (`move_item` refuses).
+    fn file_op(&mut self, op: &FileOp) -> Result<String, String> {
+        let vault = self.vault.clone();
+        let at = |rel: &str| {
+            companion::in_vault(&vault, rel).ok_or_else(|| format!("{rel} isn't in the vault"))
+        };
+        let outside = || Err("That leads outside the vault".to_string());
+        match op {
+            FileOp::Folder(rel) => {
+                let dir = at(rel)?;
+                if dir.exists() {
+                    return Err(format!("{rel} is there already"));
+                }
+                // the nearest folder that is there must really be in the vault
+                let mut base = dir.as_path();
+                while !base.exists() {
+                    base = base.parent().ok_or("No such place")?;
+                }
+                if !companion::vault_holds(&vault, base) {
+                    return outside();
+                }
+                fs::create_dir_all(&dir).map_err(|e| format!("Can't make it: {e}"))?;
+                self.refresh();
+                Ok("Made".into())
+            }
+            FileOp::Move(from, to) => {
+                let (src, dest) = (at(from)?, at(to)?);
+                if !src.exists() {
+                    return Err(format!("{from} isn't there"));
+                }
+                if !dest.is_dir() {
+                    return Err(format!("{to} isn't a folder"));
+                }
+                let parent = src.parent().unwrap_or(&src);
+                if src == vault
+                    || !companion::vault_holds(&vault, parent)
+                    || !companion::vault_holds(&vault, &dest)
+                {
+                    return outside();
+                }
+                self.move_item(&src, &dest);
+                if src.exists() {
+                    Err(self.status.clone()) // why `move_item` didn't
+                } else {
+                    Ok("Moved".into())
+                }
+            }
         }
     }
 
@@ -1099,6 +1190,54 @@ fn step_ui(ui: &mut egui::Ui, p: &Palette, step: &str) {
     });
 }
 
+/// A folder or move OpenCode asked for: Make / Move or Skip, then what happened.
+fn op_ui(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    o: &OpCard,
+    i: usize,
+    j: usize,
+    action: &mut Option<Action>,
+) {
+    let (what, detail, verb) = match &o.op {
+        FileOp::Folder(f) => ("Make this folder?", f.clone(), "Make folder"),
+        FileOp::Move(a, b) => {
+            let to = if b.trim() == "." { "the vault" } else { b };
+            ("Move this?", format!("{a}  →  {to}"), "Move")
+        }
+    };
+    egui::Frame::new()
+        .fill(p.bg)
+        .stroke(egui::Stroke::new(1.0, p.task[1].gamma_multiply(0.6)))
+        .corner_radius(10.0)
+        .inner_margin(Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(what).strong().color(p.text));
+            ui.add(egui::Label::new(RichText::new(detail).monospace().color(p.muted)).wrap());
+            ui.add_space(4.0);
+            match &o.result {
+                None => {
+                    ui.horizontal(|ui| {
+                        if ui.button(verb).clicked() {
+                            *action = Some(Action::FileOp(i, j, true));
+                        }
+                        if ui.button("Skip").clicked() {
+                            *action = Some(Action::FileOp(i, j, false));
+                        }
+                    });
+                }
+                Some(Ok(m)) => {
+                    ui.label(RichText::new(m).small().color(p.muted));
+                }
+                Some(Err(e)) => {
+                    ui.label(RichText::new(e).small().color(p.task[0]));
+                }
+            }
+        });
+    ui.add_space(6.0);
+}
+
 /// One question and its answer, with Save and Copy under a finished one.
 fn turn_ui(
     ui: &mut egui::Ui,
@@ -1129,6 +1268,9 @@ fn turn_ui(
             steps_ui(ui, p, &t.activity, i, live);
             for (j, r) in t.requests.iter().enumerate() {
                 request_ui(ui, p, r, live, j, action);
+            }
+            for (j, o) in t.ops.iter().enumerate() {
+                op_ui(ui, p, o, i, j, action);
             }
             if !t.answer.is_empty() {
                 if let Some(a) = answer_ui(ui, theme, t.answer.trim()) {
@@ -1278,6 +1420,52 @@ mod tests {
         app.open_view(View::Companion);
         assert_eq!(app.tabs.len(), tabs);
         let _ = fs::remove_dir_all(&v);
+    }
+
+    #[test]
+    fn file_ops_stay_in_the_vault() {
+        let base = std::env::temp_dir().join(format!("notefy-file-ops-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let v = base.join("vault");
+        fs::create_dir_all(v.join("Physics")).unwrap();
+        fs::write(v.join("A.md"), "a").unwrap();
+        fs::write(v.join("Physics/A.md"), "other").unwrap();
+        fs::write(base.join("secret.md"), "s").unwrap();
+        let mut app = Notefy::with_vault(v.clone());
+        app.refresh();
+        let mut run = |op| app.file_op(&op);
+        let mv = |a: &str, b: &str| FileOp::Move(a.into(), b.into());
+
+        assert!(run(FileOp::Folder("Physics/Waves".into())).is_ok());
+        assert!(v.join("Physics/Waves").is_dir());
+        // a file with that name is there: refused, both kept
+        assert!(run(mv("A.md", "Physics")).is_err());
+        assert_eq!(fs::read_to_string(v.join("Physics/A.md")).unwrap(), "other");
+        assert!(run(mv("A.md", "Physics/Waves")).is_ok());
+        assert!(v.join("Physics/Waves/A.md").exists() && !v.join("A.md").exists());
+        assert!(run(mv("Physics/Waves", ".")).is_ok());
+        assert!(v.join("Waves/A.md").exists());
+        // never out of the vault, nor in from outside, nor into hidden folders
+        for op in [
+            mv("Waves/A.md", ".."),
+            mv("../secret.md", "."),
+            mv(".", "Physics"),
+            FileOp::Folder("../out".into()),
+            FileOp::Folder(".notefy/x".into()),
+        ] {
+            assert!(run(op.clone()).is_err(), "{op:?}");
+        }
+        assert!(!base.join("out").exists() && base.join("secret.md").exists());
+        // nor through a symlink that leads out
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&base, v.join("Link")).unwrap();
+            assert!(run(mv("Waves/A.md", "Link")).is_err());
+            assert!(run(mv("Link/secret.md", ".")).is_err());
+            assert!(run(FileOp::Folder("Link/out".into())).is_err());
+            assert!(v.join("Waves/A.md").exists() && base.join("secret.md").exists());
+        }
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
