@@ -317,7 +317,11 @@ fn prompt(a: &Ask, with_system: bool) -> String {
     let mut p = String::new();
     if with_system {
         p.push_str(SYSTEM);
-        p.push_str("\n\n");
+        p.push_str(&format!(
+            "\n\nThe vault is the folder `{}`, not the current folder: pass it as `path` to glob \
+             and grep, and read files by their full path in it.\n\n",
+            a.vault.display()
+        ));
     }
     if let Some(n) = &a.open_note {
         p.push_str(&format!("(The note open in Notefy is `{n}`.)\n\n"));
@@ -363,17 +367,67 @@ pub(crate) fn claude_args(model: &str, session: Option<&str>) -> Vec<String> {
 
 /// OpenCode's permissions for the companion (its `OPENCODE_CONFIG_CONTENT`): reading and
 /// searching only, everything else refused.
-pub(crate) const OPENCODE_CONFIG: &str = r#"{"permission":{"*":"deny","read":"allow","glob":"allow","grep":"allow","list":"allow","edit":"deny","bash":"deny","webfetch":"deny","websearch":"deny","task":"deny","external_directory":"deny"}}"#;
+/// OpenCode's settings for the companion: its own agent, `notefy`, that may only read, search
+/// and list, and only inside the vault (a `.env` file excepted). The agent's rules come after
+/// the user's own OpenCode settings, so those can't widen it.
+pub(crate) fn opencode_config(vault: &Path) -> String {
+    let v = vault.to_string_lossy();
+    let mut inside = serde_json::Map::new();
+    inside.insert("*".into(), "deny".into());
+    // OpenCode may write Windows paths with either slash
+    for p in [v.to_string(), v.replace('\\', "/")] {
+        inside.insert(p.clone(), "allow".into());
+        inside.insert(
+            format!("{}/*", p.trim_end_matches(['/', '\\'])),
+            "allow".into(),
+        );
+    }
+    let read_only = serde_json::json!({
+        "*": "deny",
+        "read": {"*": "allow", "*.env": "deny", "*.env.*": "deny"},
+        "glob": "allow",
+        "grep": "allow",
+        "list": "allow",
+        "edit": "deny",
+        "write": "deny",
+        "patch": "deny",
+        "bash": "deny",
+        "webfetch": "deny",
+        "websearch": "deny",
+        "codesearch": "deny",
+        "task": "deny",
+        "todowrite": "deny",
+        "skill": "deny",
+        "external_directory": inside,
+    });
+    serde_json::json!({
+        "permission": read_only,
+        "agent": {"notefy": {
+            "description": "Notefy's AI companion: reads the notes vault, changes nothing",
+            "mode": "primary",
+            "permission": read_only,
+        }},
+    })
+    .to_string()
+}
+
+/// The empty folder OpenCode runs in. Not the vault: OpenCode loads plugins (code) and settings
+/// from a `.opencode` folder or `opencode.json` where it runs, and a vault may come from anyone.
+pub(crate) fn opencode_dir() -> PathBuf {
+    crate::config::config_file("companion-run")
+}
 
 /// Flags for `opencode run` (the question goes in on stdin). Without `--auto` it also refuses
 /// whatever would need an approval.
-pub(crate) fn opencode_args(vault: &Path, model: &str, session: Option<&str>) -> Vec<String> {
+pub(crate) fn opencode_args(dir: &Path, model: &str, session: Option<&str>) -> Vec<String> {
     let mut args = vec![
         "run".to_string(),
         "--format".into(),
         "json".into(),
         "--dir".into(),
-        vault.to_string_lossy().into_owned(),
+        dir.to_string_lossy().into_owned(),
+        "--agent".into(),
+        "notefy".into(),
     ];
     if !model.is_empty() {
         args.extend(["--model".into(), model.into()]);
@@ -394,20 +448,29 @@ fn ask_agent(
         Provider::Claude => ("claude", claude_args(&a.model, a.session.as_deref())),
         _ => (
             "opencode",
-            opencode_args(&a.vault, &a.model, a.session.as_deref()),
+            opencode_args(&opencode_dir(), &a.model, a.session.as_deref()),
         ),
     };
     update_pdf_texts(&a.vault, |n| {
         send(Event::Activity(format!("Reading {n} new PDFs")));
     });
     let mut cmd = command(name);
+    let dir = match a.provider {
+        Provider::OpenCode => {
+            let d = opencode_dir();
+            std::fs::create_dir_all(&d).map_err(|e| format!("Can't make {}: {e}", d.display()))?;
+            d
+        }
+        _ => a.vault.clone(),
+    };
     cmd.args(&args)
-        .current_dir(&a.vault)
+        .current_dir(&dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if a.provider == Provider::OpenCode {
-        cmd.env("OPENCODE_CONFIG_CONTENT", OPENCODE_CONFIG);
+        cmd.env("OPENCODE_CONFIG_CONTENT", opencode_config(&a.vault))
+            .env("OPENCODE_DISABLE_PROJECT_CONFIG", "1");
     }
     let mut child = cmd.spawn().map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => a.provider.missing().to_string(),
@@ -966,18 +1029,31 @@ mod tests {
 
     #[test]
     fn opencode_is_read_only() {
-        let v: Value = serde_json::from_str(OPENCODE_CONFIG).unwrap();
-        for k in ["*", "edit", "bash", "webfetch", "external_directory"] {
-            assert_eq!(v["permission"][k], "deny", "{k}");
+        let v: Value = serde_json::from_str(&opencode_config(Path::new("/home/u/notes"))).unwrap();
+        for p in [&v["permission"], &v["agent"]["notefy"]["permission"]] {
+            for k in [
+                "*", "edit", "write", "patch", "bash", "webfetch", "task", "skill",
+            ] {
+                assert_eq!(p[k], "deny", "{k}");
+            }
+            assert_eq!(p["read"]["*"], "allow");
+            assert_eq!(p["read"]["*.env"], "deny");
+            let outside = &p["external_directory"];
+            assert_eq!(outside["*"], "deny");
+            assert_eq!(outside["/home/u/notes/*"], "allow");
         }
-        assert_eq!(v["permission"]["read"], "allow");
-        let a = opencode_args(Path::new("/v"), "", Some("ses_1"));
+        let a = opencode_args(Path::new("/run"), "", Some("ses_1"));
         assert_eq!(
-            a[..5],
-            ["run", "--format", "json", "--dir", "/v"].map(String::from)
+            a[..7],
+            [
+                "run", "--format", "json", "--dir", "/run", "--agent", "notefy"
+            ]
+            .map(String::from)
         );
         assert!(!a.contains(&"--auto".into()));
         assert!(a.ends_with(&["--session".into(), "ses_1".into()]));
+        // never inside the vault, where a `.opencode` folder could run code
+        assert!(opencode_dir().ends_with("companion-run"));
     }
 
     #[test]
