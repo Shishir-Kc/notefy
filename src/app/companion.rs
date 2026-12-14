@@ -180,7 +180,7 @@ impl Notefy {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.label(
-                    RichText::new(format!("{}  AI Companion", icon::SPARKLE))
+                    RichText::new("AI Companion")
                         .size(if beside { 16.0 } else { 18.0 })
                         .strong()
                         .color(p.text),
