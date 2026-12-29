@@ -303,6 +303,7 @@ impl Notefy {
         let has_cloud = self.cloud.is_some();
         let (mut close, mut create, mut stop) = (false, false, None::<String>);
         let mut invite = false;
+        let mut live = self.live_typing;
         let d = self.share.as_mut().expect("checked above");
         let modal = egui::Modal::new(egui::Id::unique("notefy-share-modal"))
             .frame(
@@ -411,6 +412,15 @@ impl Notefy {
                             });
                         }
                     }
+                    ui.add_space(8.0);
+                    ui.separator();
+                    section(ui, "ALL SHARED LINKS");
+                    ui.checkbox(&mut live, "Live typing");
+                    ui.label(
+                        RichText::new("On: whoever has the page open sees every letter as you type. Off: they see the saved note when they load the page.")
+                            .size(12.0)
+                            .color(p.muted),
+                    );
                 }
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
@@ -426,6 +436,10 @@ impl Notefy {
             close = true; // Esc or click outside
         }
 
+        if live != self.live_typing {
+            self.set_live_typing(live);
+        }
+        let d = self.share.as_mut().expect("checked above");
         let vault = self.vault.clone();
         if create {
             d.busy = true;
@@ -535,6 +549,59 @@ pub(crate) fn human(secs: u64) -> String {
 mod tests {
     use super::*;
 
+    /// Part of `live_typing_can_be_turned_off`: both change the same settings file.
+    fn click_live_typing_switch() {
+        use egui::{Event as E, PointerButton, vec2};
+        let dir = std::env::temp_dir().join(format!("notefy-switch-{}", std::process::id()));
+        let mut app = Notefy::with_vault(dir.clone());
+        // a cloud with nobody there
+        write_config(
+            config_file("cloud"),
+            "t\nhttp://127.0.0.1:9/f\nhttp://127.0.0.1:9/f\nhttp://127.0.0.1:9/s\nhttp://127.0.0.1:9/l",
+        );
+        app.cloud = Cloud::from_config(|| {});
+        let _ = fs::remove_file(config_file("cloud"));
+        app.open_share();
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let run = |app: &mut Notefy, events: Vec<E>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(900.0, 900.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| app.share_dialog(ui.ctx()));
+            out.textures_delta.clear();
+            out.shapes
+        };
+        for _ in 0..3 {
+            run(&mut app, vec![]);
+        }
+        let shapes = run(&mut app, vec![]);
+        let label = shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "Live typing" => Some(t.pos),
+            _ => None,
+        });
+        let at = label.expect("the switch is shown") + vec2(10.0, 5.0);
+        for on in [false, true] {
+            for pressed in [true, false] {
+                let click = E::PointerButton {
+                    pos: at,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                };
+                run(&mut app, vec![E::PointerMoved(at), click]);
+            }
+            assert_eq!(app.live_typing, on);
+        }
+        assert!(app.share.is_some()); // stays open
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn live_typing_can_be_turned_off() {
         let dir = std::env::temp_dir().join(format!("notefy-live-{}", std::process::id()));
@@ -558,6 +625,7 @@ mod tests {
         app.send_live(note);
         assert!(app.live.busy);
         fs::remove_dir_all(&dir).unwrap();
+        click_live_typing_switch();
     }
 
     #[test]
