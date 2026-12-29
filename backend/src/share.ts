@@ -1,7 +1,11 @@
 //! Share links: records in KV (`SHARES`), the app's API to manage them, and the public viewer
-//! (always read-only; with `edit`, edits come in as reviews, see download.ts). Pages are rendered here and run no scripts.
+//! (always read-only; with `edit`, edits come in as reviews, see download.ts). Pages are rendered here; their one script is
+//! ours (assets/live.js, live updates), let in by a nonce, so nothing in a note can run.
+import katex from "katex";
+import "katex/contrib/mhchem"; // \ce, \pu
 import { Marked } from "marked";
 import { bucket, cleanPath, encodePath, sameSecret } from "./b2.ts";
+import { liveNote } from "./live.ts";
 
 /** One share link of `user`'s vault. `path` "" = the whole vault; `code` "" = anyone with the link can open it;
  *  `edit` = people who download it may send reviews;
@@ -103,11 +107,17 @@ export async function viewer(request: Request, env: Env, url: URL): Promise<Resp
 	}
 
 	if (request.method === "POST") return new Response("read-only link", { status: 403 });
-	if (rel !== "" && !exposed(share, rel)) return notFound();
-	const file = share.path || rel; // "" = the vault's start page
 	const root = `${share.user}/${share.vault}/`;
-	const key = root + file;
 	const b2 = bucket(env);
+	let file = share.path || rel; // "" = the vault's start page
+	if (rel !== "" && !exposed(share, rel)) {
+		// a shared note also shows the images in it, as it is now, and no other file
+		if (!share.path || !imageFile(encodePath(rel), "")) return notFound();
+		const note = await b2.get(root + share.path);
+		if (!note.ok || !noteImages(await note.text(), share.path).includes(rel)) return notFound();
+		file = rel;
+	}
+	const key = root + file;
 
 	if (file && !file.toLowerCase().endsWith(".md")) {
 		// images shown in the notes, not opened or saved on their own: other files only come with a download (download.ts).
@@ -126,11 +136,9 @@ export async function viewer(request: Request, env: Env, url: URL): Promise<Resp
 		});
 	}
 
-	const notes = share.path
-		? []
-		: (await b2.list(root))
-				.map((k) => k.slice(root.length))
-				.filter((r) => r.toLowerCase().endsWith(".md") && !r.split("/").some((s) => s.startsWith(".")));
+	if (request.headers.get("upgrade") === "websocket")
+		return file ? liveNote(env, id, file).fetch(request as Request) : new Response("no note", { status: 400 });
+	const notes = share.path ? [] : await b2.notes(root);
 	const side = share.path ? "" : sidebar(share.vault, notes, id, file);
 	if (!file) return page(200, share.vault, side, "", `<p class="muted">Choose a note on the left.</p>`);
 
@@ -144,8 +152,18 @@ export async function viewer(request: Request, env: Env, url: URL): Promise<Resp
 		.map((p, i, all) => `<span${i + 1 === all.length ? ' class="here"' : ""}>${esc(p)}</span>`)
 		.join('<span class="sep">/</span>');
 	const actions = `<span class="badge">${I.eye} Read only</span>`;
-	const body = md.parse(wikilinks(text, notes, id), { async: false });
-	return page(200, stem(file), side, `<div class="crumbs">${crumbs}</div><div class="actions">${actions}</div>`, `<h1 class="title">${esc(stem(file))}</h1>${body}`);
+	return page(200, stem(file), side, `<div class="crumbs">${crumbs}</div><div class="actions">${actions}</div>`, articleHtml(text, file, notes, id), url.host);
+}
+
+/** The note `file` as HTML; also sent to open pages while it is edited (live.ts). */
+export function articleHtml(text: string, file: string, notes: string[], id: string): string {
+	const tokens = md.lexer(wikilinks(text, notes, id));
+	md.walkTokens(tokens, (t) => {
+		const image = t.type === "image" && imageFile(t.href, file);
+		// the page's address isn't always the note's, so not left relative
+		if (image) t.href = `/s/${id}/${encodePath(image)}`;
+	});
+	return `<h1 class="title">${esc(stem(file))}</h1>${md.parser(tokens)}`;
 }
 
 const MIME: Record<string, string> = {
@@ -158,12 +176,86 @@ const MIME: Record<string, string> = {
 	bmp: "image/bmp",
 };
 
+/** The vault file an image address in the note `from` means; null if that can't be one a link shows. */
+function imageFile(href: string, from: string): string | null {
+	if (/^([a-z][a-z\d+.-]*:|\/)/i.test(href)) return null;
+	let path = href;
+	try {
+		path = decodeURIComponent(href);
+	} catch {} // a plain % in the name
+	const parts = from.split("/").slice(0, -1);
+	for (const p of path.split("/")) {
+		if (p !== "..") {
+			if (p !== "" && p !== ".") parts.push(p);
+		} else if (parts.pop() === undefined) return null;
+	}
+	const rel = parts.join("/");
+	const hidden = parts.some((p) => p.startsWith("."));
+	return cleanPath(rel) && !hidden && MIME[rel.split(".").pop()!.toLowerCase()] ? rel : null;
+}
+
+/** The vault's images that the note `from` shows. */
+export function noteImages(text: string, from: string): string[] {
+	const out: string[] = [];
+	md.walkTokens(md.lexer(text), (t) => {
+		const image = t.type === "image" && imageFile(t.href, from);
+		if (image) out.push(image);
+	});
+	return out;
+}
+
 /** Codicons from the app's bundled Nerd Font. */
 const I = { file: "", folder: "", eye: "", lock: "", vault: "" };
 
 // raw HTML in notes is shown as text, never injected (notes can come from someone else)
-const md = new Marked({ gfm: true, breaks: true });
+export const md = new Marked({ gfm: true, breaks: true });
 md.use({ renderer: { html: ({ text }) => esc(text) } });
+
+/** `$…$` and `$$…$$`, found by the app's rules (`math_at`, `math_block_at` in live.rs), so prices stay text;
+ *  stricter in one way: no bare `$` inside `$…$`, else "$5, $6 and $x$" would be one broken formula. */
+const MATH = /^(?:\$\$(.*?)(?<!(?<!\\)\\)\$\$|\$(?![\s$])((?:\\.|[^$\\\n])*)(?<!\s)\$(\d?))/;
+const MATH_BLOCK = /^[ \t]*\$\$([\s\S]*?)(?<!(?<!\\)\\)\$\$([^\n]*)(?:\n|$)/;
+/** Commands the app's typesetter has and KaTeX lacks, as the nearest it can do. */
+const MACROS = { "\\centernot": "\\not", "\\slashed": "\\not{#1}", "\\textsl": "\\textit{#1}", "\\textsc": "\\text{#1}" };
+/** Formula → HTML; one that isn't valid LaTeX is shown as written, like in the app. */
+const typeset = (raw: string, tex: string, displayMode: boolean) => {
+	try {
+		return katex.renderToString(tex, { displayMode, strict: "ignore", macros: { ...MACROS } });
+	} catch {
+		return esc(raw);
+	}
+};
+md.use({
+	extensions: [
+		{
+			name: "mathBlock",
+			level: "block",
+			start: (src) => {
+				const i = src.search(/\n[ \t]*\$\$/);
+				return i < 0 ? undefined : i + 1;
+			},
+			tokenizer(src) {
+				const m = MATH_BLOCK.exec(src);
+				if (m && m[1].trim() && !m[2].trim() && !m[1].includes("```")) return { type: "mathBlock", raw: m[0], tex: m[1] };
+			},
+			renderer: (t) => `<p>${typeset(t.raw, t.tex, true)}</p>\n`,
+		},
+		{
+			name: "math",
+			level: "inline",
+			start: (src) => {
+				const i = src.indexOf("$");
+				return i < 0 ? undefined : i;
+			},
+			tokenizer(src) {
+				const m = MATH.exec(src);
+				const tex = m?.[1] ?? m?.[2];
+				if (m && !m[3] && tex?.trim()) return { type: "math", raw: m[0], tex, display: m[1] !== undefined };
+			},
+			renderer: (t) => typeset(t.raw, t.tex, t.display),
+		},
+	],
+});
 
 export const esc = (s: string) =>
 	s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
@@ -177,7 +269,7 @@ export async function sha256(s: string): Promise<string> {
 /** `[[target]]` / `[[target|alias]]` → Markdown links, resolved like the app does: vault path first, then file name. */
 export function wikilinks(text: string, notes: string[], id: string): string {
 	return text.replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, target: string, alias?: string) => {
-		const t = target.trim().replace(/\.md$/i, "").toLowerCase();
+		const t = target.trim().replace(/\\$/, "").replace(/\.md$/i, "").toLowerCase();
 		const hit =
 			notes.find((n) => n.slice(0, -3).toLowerCase() === t) ?? notes.find((n) => stem(n).toLowerCase() === t);
 		const label = (alias ?? target).replace(/[[\]]/g, "\\$&");
@@ -232,14 +324,17 @@ function unlock(wrong: boolean): Response {
 
 const notFound = () => page(404, "Not found", "", "", `<p class="muted">Nothing is shared at this address.</p>`);
 
-/** Full HTML page in the app's dark theme. No scripts: the CSP forbids them, so note content can't run code. */
-function page(status: number, title: string, side: string, bar: string, content: string): Response {
+/** Full HTML page in the app's dark theme. The CSP forbids scripts, so note content can't run code,
+ *  but for live.js on a note's page (`liveHost`: where it connects to).
+ *  Style attributes are allowed for KaTeX, which places every symbol with them; notes can't add any (HTML is escaped). */
+function page(status: number, title: string, side: string, bar: string, content: string, liveHost = ""): Response {
 	const nonce = random(16, ID_CHARS);
-	const csp = `default-src 'none'; style-src 'nonce-${nonce}'; img-src 'self' https: data:; font-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'`;
+	const csp = `default-src 'none'; style-src 'self' 'nonce-${nonce}'; style-src-attr 'unsafe-inline'; img-src 'self' https: data:; font-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'${liveHost && `; script-src 'nonce-${nonce}'; connect-src 'self' ws://${liveHost} wss://${liveHost}`}`;
 	const html = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex"><title>${esc(title)} · Notefy</title>
-<style nonce="${nonce}">${CSS}</style></head>
+<link rel="stylesheet" href="/katex/katex.min.css">
+<style nonce="${nonce}">${CSS}</style>${liveHost && `<script nonce="${nonce}" src="/live.js" defer></script>`}</head>
 <body><div class="app">${side}<main>${bar ? `<header class="bar">${bar}</header>` : ""}<article>${content}</article></main></div></body></html>`;
 	return new Response(html, {
 		status,
@@ -284,6 +379,9 @@ table{border-collapse:collapse;display:block;overflow:auto}
 th,td{border:1px solid var(--border);padding:6px 12px}
 th{background:var(--panel)}
 img{max-width:100%}
+.katex-display{overflow:auto hidden;padding:2px 0}
+.caret{display:inline-block;width:2px;height:1.1em;margin-right:-2px;vertical-align:text-bottom;background:var(--link);animation:blink 1s steps(2) infinite}
+@keyframes blink{50%{opacity:0}}
 hr{border:0;border-top:1px solid var(--border)}
 ul:has(>li>input[type=checkbox]){list-style:none;padding-left:4px}
 input[type=checkbox]{accent-color:var(--link)}

@@ -7,14 +7,17 @@ mod companion;
 mod dialogs;
 mod downloads;
 mod editor;
+mod export;
 mod find;
 mod graph;
 mod guide;
 mod header;
 mod help;
+mod images;
 mod invite;
 mod pdf_pane;
 mod references;
+mod settings;
 mod share;
 mod sidebar;
 mod source;
@@ -109,6 +112,9 @@ pub(crate) struct Notefy {
     semantic: Semantic,
     /// Typeset math formulas.
     formulas: crate::math::Cache,
+    /// Images of the open note, and those still being read.
+    images: images::Images,
+    images_rx: Option<Receiver<images::Loaded>>,
     /// Link graph, as last shown in its tab.
     graph: Option<Graph>,
     /// The canvas in the active tab (when it shows one).
@@ -202,8 +208,19 @@ pub(crate) struct Notefy {
     update: Option<updates::UpdateDialog>,
     /// Share dialog (`Some` = open).
     share: Option<share::ShareDialog>,
+    /// What is typed in a shared note, shown on its open pages.
+    live: share::Live,
+    /// Setting: the open pages of a shared note show what is typed as it is typed.
+    live_typing: bool,
     /// Your AI Companion's chat (its tab is `View::Companion`).
     companion: companion::Companion,
+    /// Beta mode: features still being tested (Notefy AI) are there.
+    beta: bool,
+    settings_open: bool,
+    /// PDF export preview (`Some` = open).
+    export: Option<export::ExportDialog>,
+    /// The note is being drawn for a PDF: no buttons in it.
+    exporting: bool,
 }
 
 /// What a tab shows that is no note.
@@ -236,6 +253,8 @@ enum Pick {
     Vault,
     /// An image for this note.
     Image(PathBuf),
+    /// Where to save this exported PDF.
+    Export(Arc<Vec<u8>>),
 }
 
 /// What the sidebar lists.
@@ -354,6 +373,8 @@ impl Notefy {
             find_scroll: false,
             semantic: Semantic::new(),
             formulas: Default::default(),
+            images: Default::default(),
+            images_rx: None,
             index_at: None,
             graph: None,
             tasks: Default::default(),
@@ -385,6 +406,8 @@ impl Notefy {
             page: egui::Rect::NOTHING,
             update: None,
             share: None,
+            live: Default::default(),
+            live_typing: !config_file("live_typing_off").exists(),
             canvas: canvas::Board::open(""),
             embedded: Default::default(),
             runs: HashMap::new(),
@@ -393,6 +416,10 @@ impl Notefy {
             code_action: None,
             code_input: String::new(),
             companion: Default::default(),
+            beta: config_file("beta").exists(),
+            settings_open: false,
+            export: None,
+            exporting: false,
         };
         app.reload_tasks();
         app.refresh();
@@ -427,6 +454,25 @@ impl Notefy {
         self.status_at = Instant::now();
     }
 
+    /// Turn beta mode on or off (remembered); off also closes Notefy AI and stops its answer.
+    fn set_beta(&mut self, on: bool) {
+        self.beta = on;
+        if on {
+            write_config(config_file("beta"), "");
+            return;
+        }
+        let _ = fs::remove_file(config_file("beta"));
+        self.companion_new_chat();
+        let ai = |t: &Tab| t.view == Some(View::Companion);
+        if let Some(i) = self.tabs.iter().position(ai) {
+            self.close_tab(i);
+        }
+        let chat = |t: &pdf_pane::Pane| matches!(t, pdf_pane::Pane::Chat);
+        if let Some(i) = self.pdfs.iter().position(chat) {
+            self.close_pdf(i);
+        }
+    }
+
     /// Show a file picker on its own thread: on the UI thread it would freeze the window, and
     /// the desktop then reports Notefy as not responding. `picked` handles the answer.
     fn pick(
@@ -459,6 +505,7 @@ impl Notefy {
         };
         match (self.picking.take(), answer) {
             (Some((Pick::Vault, _)), Some(dir)) => self.open_vault(dir),
+            (Some((Pick::Export(pdf), _)), Some(to)) => self.save_export(to, &pdf),
             (Some((Pick::Image(note), _)), Some(src)) => {
                 if self.current.as_ref() == Some(&note) {
                     self.insert_image(ctx, &src);
@@ -505,6 +552,7 @@ impl Notefy {
         self.downloads = None;
         self.reviews.clear();
         self.list_reviews();
+        self.list_links();
         self.pdfs.clear();
         self.pdf_leaving = None;
         self.buffer.clear();
@@ -528,6 +576,7 @@ impl Notefy {
                 Ok(_) => {
                     self.dirty = false;
                     self.cloud_push(&p);
+                    self.send_live(p.clone());
                     if crate::code::is_code(&p) {
                         self.code_to_note(&p);
                     } else {
@@ -1150,6 +1199,7 @@ impl eframe::App for Notefy {
             }
         }
 
+        self.live_update(&ctx);
         // autosave after 1s idle
         if self.dirty {
             if self.last_edit.elapsed() > Duration::from_millis(1000) {
@@ -1252,6 +1302,8 @@ impl eframe::App for Notefy {
         self.invite_dialog(&ctx);
         self.help_dialog(&ctx);
         self.math_picker(&ctx);
+        self.export_dialog(&ctx);
+        self.settings_dialog(&ctx);
     }
 
     fn on_exit(&mut self) {
@@ -1288,6 +1340,21 @@ fn main() { println!("hello, notes"); }
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn beta_mode_off_closes_the_ai() {
+        let root = std::env::temp_dir().join(format!("notefy-beta-{}", std::process::id()));
+        let mut app = Notefy::with_vault(root.clone());
+        assert!(!app.beta);
+        app.set_beta(true);
+        app.open_view(View::Companion);
+        app.toggle_companion_tab();
+        assert!(config_file("beta").exists() && app.companion_shown());
+        app.set_beta(false);
+        assert!(!config_file("beta").exists() && app.pdfs.is_empty());
+        assert!(app.tabs.iter().all(|t| t.view.is_none()));
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn tabs_history_rename_delete() {

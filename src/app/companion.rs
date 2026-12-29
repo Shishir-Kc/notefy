@@ -4,6 +4,7 @@
 //! engine is `crate::companion`.
 
 use super::pdf_pane::Pane;
+use super::settings::{heading, note};
 use super::widgets::{ICON_BTN, icon_button};
 use super::*;
 use crate::{
@@ -36,8 +37,6 @@ pub(crate) struct Companion {
     folded: std::collections::HashSet<String>,
     /// The hours in the history's "Keep for …" fields.
     keep_hours: u32,
-    /// The settings window is open (the gear in the chat history).
-    settings_open: bool,
     /// The name being typed for a new session.
     new_session: String,
     scroll_down: bool,
@@ -134,7 +133,6 @@ impl Default for Companion {
             sessions: vec![],
             folded: Default::default(),
             keep_hours: 90 * 24,
-            settings_open: false,
             new_session: String::new(),
             scroll_down: false,
             greeting: companion::greeting(),
@@ -289,12 +287,7 @@ impl Notefy {
     /// widget ids).
     pub(crate) fn companion_ui(&mut self, ui: &mut egui::Ui, beside: bool) {
         let p = self.pal();
-        if self.companion.poll() {
-            self.companion_keep();
-        }
-        if self.companion.found.is_none() && self.companion.finding.is_none() {
-            self.companion.detect(ui.ctx());
-        }
+        self.companion_poll(ui.ctx());
         let mut action = None;
         // answers are drawn like notes: bold, lists, headings, [[links]], code, math
         let theme = self.live_theme(ui.ctx());
@@ -391,16 +384,7 @@ impl Notefy {
                     r.stop();
                 }
             }
-            Some(Action::Choose(pr)) => {
-                self.companion.settings = Settings {
-                    provider: pr,
-                    model: String::new(),
-                    ..self.companion.settings
-                };
-                self.companion.settings.save();
-                self.companion.fit_model();
-                self.companion_new_chat();
-            }
+            Some(Action::Choose(pr)) => self.companion_choose(pr),
             Some(Action::Save(i)) => self.companion_save(i),
             Some(Action::Copy(i)) => {
                 if let Some(t) = self.companion.chat.get(i) {
@@ -414,10 +398,7 @@ impl Notefy {
             }
             Some(Action::Link(hit)) => self.companion_link(ui.ctx(), hit),
             Some(Action::Tag(i)) => self.companion_tag(ui.ctx(), input_id, i),
-            Some(Action::Mode(m)) => {
-                self.companion.settings.access = m;
-                self.companion.settings.save();
-            }
+            Some(Action::Mode(m)) => self.companion_mode(m),
             Some(Action::Answer(j, allow)) => {
                 let c = &mut self.companion;
                 if let (Some(run), Some(r)) = (
@@ -538,8 +519,8 @@ impl Notefy {
                     act = Some(Hist::New);
                 }
             });
-            if icon_button(ui, icon::GEAR, "Notefy AI settings", c.settings_open).clicked() {
-                c.settings_open = true;
+            if icon_button(ui, icon::GEAR, "Settings", self.settings_open).clicked() {
+                self.settings_open = true;
             }
         });
         ui.add_space(4.0);
@@ -626,9 +607,6 @@ impl Notefy {
             });
         if let Some(act) = act {
             self.history_act(act);
-        }
-        if self.companion.settings_open {
-            settings_modal(ui.ctx(), p, &mut self.companion);
         }
     }
 
@@ -1400,113 +1378,133 @@ fn hours_field(ui: &mut egui::Ui, hours: &mut u32) -> bool {
     changed
 }
 
-/// Notefy AI's settings, in a window over the app: temporary chats (deleted after a while, or
-/// kept), and how each provider is signed in. Keys stay with the user's own CLIs.
-fn settings_modal(ctx: &egui::Context, p: &Palette, c: &mut Companion) {
-    let heading = |ui: &mut egui::Ui, t: &str| {
-        ui.add_space(14.0);
-        ui.label(RichText::new(t).strong().color(p.text));
-        ui.add_space(6.0);
-    };
-    let note = |ui: &mut egui::Ui, t: &str| {
-        ui.label(RichText::new(t).small().color(p.muted));
-    };
-    let modal = egui::Modal::new(egui::Id::unique("notefy-ai-settings"))
-        .frame(
-            egui::Frame::new()
-                .fill(p.panel)
-                .stroke(egui::Stroke::new(1.0, p.border))
-                .corner_radius(8)
-                .inner_margin(Margin::same(20)),
-        )
-        .show(ctx, |ui| {
-            ui.set_width(420.0_f32.min(ctx.content_rect().width() - 60.0));
-            ui.label(
-                RichText::new(format!("{}  Notefy AI settings", icon::GEAR))
-                    .size(16.0)
-                    .strong(),
-            );
-
-            heading(ui, "Temporary chats");
-            let s = &mut c.settings;
-            let mut on = s.auto_delete.is_some();
-            let mut hours = s.auto_delete.unwrap_or(30 * 24);
-            let mut changed = ui.checkbox(&mut on, "Delete chats I stop using").changed();
-            ui.add_enabled_ui(on, |ui| {
-                ui.horizontal(|ui| {
-                    ui.add_space(24.0);
-                    ui.label("after");
-                    changed |= hours_field(ui, &mut hours);
-                    ui.label("unused");
-                });
-            });
-            note(
-                ui,
-                if on {
-                    "Chats and sessions you keep (right-click them in Chat history) stay."
-                } else {
-                    "Chats are kept until you delete them, except those you gave a time."
-                },
-            );
-            if changed {
-                s.auto_delete = on.then_some(hours);
-                s.save();
-                c.chats = None;
-            }
-
-            heading(ui, "Sign-in and API keys");
-            note(
-                ui,
-                "Notefy never stores keys: each provider uses its own sign-in, set up in a \
-                 terminal.",
-            );
-            ui.add_space(6.0);
-            for pr in Provider::ALL {
-                let there = c.found.as_ref().map(|f| f.has(pr));
-                let (state, color) = match there {
-                    None => ("Looking…", p.muted),
-                    Some(true) => ("Ready", p.text),
-                    Some(false) => ("Not set up", p.task[0]),
-                };
-                let how = match pr {
-                    Provider::Claude => {
-                        "Signs in with your Claude account: run `claude`, then `/login` to switch."
-                    }
-                    Provider::OpenCode => {
-                        "Add or change an API key with `opencode auth login`; \
-                         `opencode models` lists what it can use."
-                    }
-                    Provider::Local => {
-                        "Runs on this computer, no key: `ollama pull <model>` adds a model."
-                    }
-                };
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(pr.label()).color(p.text));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(RichText::new(state).small().color(color));
-                    });
-                });
-                ui.add(
-                    egui::Label::new(RichText::new(how).small().color(p.muted)).selectable(true),
-                );
-                ui.add_space(6.0);
-            }
+impl Notefy {
+    /// Notefy AI's part of the settings window: who answers and what it may do, temporary chats
+    /// (deleted after a while, or kept), and how each provider is signed in. Keys stay with the
+    /// user's own CLIs.
+    pub(crate) fn ai_settings(&mut self, ui: &mut egui::Ui) {
+        let p = self.pal();
+        self.companion_poll(ui.ctx());
+        let mut action = None;
+        let c = &mut self.companion;
+        heading(ui, "Notefy AI");
+        let row = |ui: &mut egui::Ui, name: &str, menu: &mut dyn FnMut(&mut egui::Ui)| {
             ui.horizontal(|ui| {
-                if ui
-                    .button(format!("{}  Check again", icon::REFRESH))
-                    .clicked()
-                {
-                    c.found = None; // `companion_ui` looks again
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Done").clicked() {
-                        c.settings_open = false;
-                    }
-                });
+                ui.label(RichText::new(name).color(p.text));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| menu(ui));
+            });
+        };
+        row(ui, "Provider", &mut |ui| {
+            provider_menu(ui, p, c, &mut action)
+        });
+        row(ui, "Model", &mut |ui| model_menu(ui, p, c));
+        row(ui, "What it may do", &mut |ui| {
+            mode_menu(ui, p, c, &mut action)
+        });
+        note(ui, "Another provider starts a new chat.");
+
+        heading(ui, "Temporary chats");
+        let s = &mut c.settings;
+        let mut on = s.auto_delete.is_some();
+        let mut hours = s.auto_delete.unwrap_or(30 * 24);
+        let mut changed = ui.checkbox(&mut on, "Delete chats I stop using").changed();
+        ui.add_enabled_ui(on, |ui| {
+            ui.horizontal(|ui| {
+                ui.add_space(24.0);
+                ui.label("after");
+                changed |= hours_field(ui, &mut hours);
+                ui.label("unused");
             });
         });
-    if modal.should_close() {
-        c.settings_open = false;
+        note(
+            ui,
+            if on {
+                "Chats and sessions you keep (right-click them in Chat history) stay."
+            } else {
+                "Chats are kept until you delete them, except those you gave a time."
+            },
+        );
+        if changed {
+            s.auto_delete = on.then_some(hours);
+            s.save();
+            c.chats = None;
+        }
+
+        heading(ui, "Sign-in and API keys");
+        note(
+            ui,
+            "Notefy never stores keys: each provider uses its own sign-in, set up in a \
+                 terminal.",
+        );
+        ui.add_space(6.0);
+        for pr in Provider::ALL {
+            let there = c.found.as_ref().map(|f| f.has(pr));
+            let (state, color) = match there {
+                None => ("Looking…", p.muted),
+                Some(true) => ("Ready", p.text),
+                Some(false) => ("Not set up", p.task[0]),
+            };
+            let how = match pr {
+                Provider::Claude => {
+                    "Signs in with your Claude account: run `claude`, then `/login` to switch."
+                }
+                Provider::OpenCode => {
+                    "Add or change an API key with `opencode auth login`; \
+                         `opencode models` lists what it can use."
+                }
+                Provider::Local => {
+                    "Runs on this computer, no key: `ollama pull <model>` adds a model."
+                }
+            };
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(pr.label()).color(p.text));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(RichText::new(state).small().color(color));
+                });
+            });
+            ui.add(egui::Label::new(RichText::new(how).small().color(p.muted)).selectable(true));
+            ui.add_space(6.0);
+        }
+        ui.horizontal(|ui| {
+            if ui
+                .button(format!("{}  Check again", icon::REFRESH))
+                .clicked()
+            {
+                c.found = None; // looked for again next frame
+            }
+        });
+        match action {
+            Some(Action::Choose(pr)) => self.companion_choose(pr),
+            Some(Action::Mode(m)) => self.companion_mode(m),
+            _ => {}
+        }
+    }
+
+    /// Take in what the AI and the search for providers sent; look for them if not done yet.
+    fn companion_poll(&mut self, ctx: &egui::Context) {
+        if self.companion.poll() {
+            self.companion_keep();
+        }
+        if self.companion.found.is_none() && self.companion.finding.is_none() {
+            self.companion.detect(ctx);
+        }
+    }
+
+    /// Another provider answers from now on, in a new chat.
+    fn companion_choose(&mut self, provider: Provider) {
+        self.companion.settings = Settings {
+            provider,
+            model: String::new(),
+            ..self.companion.settings
+        };
+        self.companion.settings.save();
+        self.companion.fit_model();
+        self.companion_new_chat();
+    }
+
+    fn companion_mode(&mut self, mode: Access) {
+        self.companion.settings.access = mode;
+        self.companion.settings.save();
     }
 }
 
@@ -1649,11 +1647,14 @@ fn answer_ui(ui: &mut egui::Ui, theme: &crate::live::Theme, text: &str) -> Optio
     use crate::live;
     let job = live::layout(text, None, None, theme, ui.available_width());
     let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let bg = ui.painter().add(egui::Shape::Noop);
     let r = ui.add(egui::Label::new(galley.clone()).sense(egui::Sense::click()));
+    let at = (&*galley, r.rect.min);
+    let cells = super::editor::draw_tables(ui, at, bg, theme, &None, None, Stroke::NONE);
     super::editor::draw_formulas(ui, &galley, r.rect.min, theme);
     let link = |pos: egui::Pos2| {
-        let c = galley.cursor_from_pos(pos - r.rect.min);
-        let byte = super::editor::char_to_byte(text, c.index.0);
+        let c = super::editor::char_at(&cells, at, pos);
+        let byte = super::editor::char_to_byte(text, c);
         live::link_at(text, byte).filter(|(_, span)| byte < span.end)
     };
     if r.hover_pos().and_then(link).is_some() {
@@ -1771,7 +1772,7 @@ fn step_ui(ui: &mut egui::Ui, p: &Palette, step: &str) {
     let (verb, glyph) = kinds
         .into_iter()
         .find(|(v, _)| step.starts_with(v))
-        .unwrap_or(("", icon::SPARKLE));
+        .unwrap_or(("", icon::AI));
     let what = step[verb.len()..].trim_matches(['`', '"']);
     let (fg, dim) = if refused {
         (p.task[0], p.task[0])
@@ -2175,5 +2176,28 @@ mod tests {
         assert!(!app.companion_shown());
         assert!(app.pdfs.is_empty());
         let _ = fs::remove_dir_all(&v);
+    }
+
+    #[test]
+    fn wrapped_table_rows_show_in_answers() {
+        let dir = std::env::temp_dir().join(format!("notefy-answer-{}", std::process::id()));
+        let app = Notefy::with_vault(dir.clone());
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let long = "a cell with far too many words to fit on one line";
+        let text = format!("| A | B |\n|---|---|\n| x | {long} |");
+        let size = egui::vec2(300.0, 400.0);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            let theme = app.live_theme(ui.ctx());
+            answer_ui(ui, &theme, &text);
+        });
+        out.textures_delta.clear();
+        let shown = |s: &egui::epaint::ClippedShape| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == long && t.galley.rows.len() > 1);
+        assert!(out.shapes.iter().any(shown));
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

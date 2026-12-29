@@ -6,7 +6,7 @@
 use crate::math::{Formula, Math};
 use crate::tasks::{self, Task};
 use eframe::egui::{
-    Color32, FontFamily, FontId, Stroke,
+    Align, Color32, FontFamily, FontId, Stroke, TextureHandle, Vec2,
     text::{LayoutJob, LayoutSection, TextFormat},
 };
 use std::{
@@ -32,6 +32,8 @@ pub struct Theme {
     pub task_colors: [Color32; 3],
     /// Room (points) to leave under code block `n` (`CodeBlock::n`) for its output.
     pub code_out: Rc<std::collections::HashMap<usize, f32>>,
+    /// The images that can be drawn, by link target; others stay text.
+    pub images: Rc<std::collections::HashMap<String, TextureHandle>>,
 }
 
 impl Theme {
@@ -143,6 +145,8 @@ pub struct Placed {
     pub line_height: f32,
     /// A `$$` block with rows of its own.
     pub block: bool,
+    /// Its text is in the middle of the row (tables), not at the bottom.
+    pub centered: bool,
 }
 
 /// The formulas hidden in `job`: the only text with letter spacing is their second `$`/char
@@ -173,6 +177,7 @@ pub fn formulas(job: &LayoutJob, th: &Theme) -> Vec<Placed> {
             width: w[1].format.extra_letter_spacing + n as f32 * th.hidden_w(),
             line_height: w[0].format.line_height.unwrap_or(0.0),
             block: is_block,
+            centered: w[1].format.valign == Align::Center,
         });
     }
     out
@@ -190,13 +195,37 @@ pub fn canvas_embed(line: &str) -> Option<&str> {
     (ok && file.to_ascii_lowercase().ends_with(".canvas")).then_some(t)
 }
 
+/// Tallest an image is drawn in a note, in font sizes.
+const IMAGE_H: f32 = 40.0;
+
+/// How large an image is drawn: its own size, shrunk to the text's width and `IMAGE_H`.
+pub fn image_size(own: Vec2, font: f32, wrap: f32) -> Vec2 {
+    own * (wrap / own.x).min(font * IMAGE_H / own.y).min(1.0)
+}
+
+/// The image a line draws: `![alt](file)` alone on it (gives `file`).
+fn image_line(line: &str) -> Option<&str> {
+    let t = line.trim().strip_prefix("![")?.strip_suffix(')')?;
+    let (_, file) = t.split_once("](")?;
+    (!file.contains("](")).then_some(file)
+}
+
+/// Images drawn in `src`, like `canvas_embeds`.
+pub fn images(src: &str) -> Vec<(usize, usize, &str)> {
+    own_lines(src, image_line)
+}
+
 /// Canvas spaces drawn in `src`, outside code blocks: (line index, its first char, target).
 pub fn canvas_embeds(src: &str) -> Vec<(usize, usize, &str)> {
+    own_lines(src, canvas_embed)
+}
+
+fn own_lines(src: &str, target: fn(&str) -> Option<&str>) -> Vec<(usize, usize, &str)> {
     let (mut out, mut in_code, mut chars) = (vec![], false, 0);
     for (idx, line) in src.split_inclusive('\n').enumerate() {
         if is_fence(line) {
             in_code = !in_code;
-        } else if !in_code && let Some(t) = canvas_embed(line) {
+        } else if !in_code && let Some(t) = target(line) {
             out.push((idx, chars, t));
         }
         chars += line.chars().count();
@@ -550,34 +579,147 @@ pub fn tasks(src: &str) -> Vec<(usize, usize, bool)> {
 }
 
 /// Horizontal padding inside a table cell.
-const PAD: f32 = 10.0;
+pub const PAD: f32 = 10.0;
 
-/// A table shown as a grid (cursor is not in it): source line range and column edges
-/// (x offsets from the line start, one more than the column count).
+/// Room above and below the text of a table row, together.
+pub const ROW_PAD: f32 = 8.0;
+
+/// A table shown as a grid: source line range and column edges (x offsets from the line
+/// start, one more than the column count), narrowed to fit the wrap width.
 pub struct Table {
     pub first: usize,
     pub last: usize,
     pub sep: usize,
     pub cols: Vec<f32>,
+    /// Where each column's text goes: 0 = left, 0.5 = middle, 1 = right.
+    pub align: Vec<f32>,
+    /// Which rows (`first..=last`) have a cell that doesn't fit on one line. Such a row is
+    /// hidden and painted (and edited) cell by cell (`editor::draw_tables`).
+    pub wraps: Vec<bool>,
 }
 
-// shortcut: escaped `\|` inside cells is treated as a column break; handle it if anyone needs it.
-fn cells(line: &str) -> Vec<&str> {
+impl Table {
+    /// Width of column `k`'s text; 2px of slack for hidden markers, which would wrap a word
+    /// that just fits.
+    pub fn cell_w(&self, k: usize) -> f32 {
+        self.cols[k + 1] - self.cols[k] - 2.0 * PAD + 2.0
+    }
+}
+
+/// `line` split at the `|`s between cells: not at `\|`, nor at the one in `[[note|label]]`.
+fn segments(line: &str) -> Vec<&str> {
+    let b = line.as_bytes();
+    let (mut out, mut from, mut i) = (vec![], 0, 0);
+    while i < b.len() {
+        if b[i] == b'\\' {
+            i += 1;
+        } else if b[i] == b'|' {
+            out.push(&line[from..i]);
+            from = i + 1;
+        } else if line.is_char_boundary(i)
+            && let Some(rest) = line[i..].strip_prefix("[[")
+            && let Some(end) = rest.find("]]")
+            && !rest[..end].contains("[[")
+            && rest[..end].matches('|').count() < 2
+        {
+            i += end + 3;
+        }
+        i += 1;
+    }
+    out.push(&line[from..]);
+    out
+}
+
+pub fn cells(line: &str) -> Vec<&str> {
     let t = line.trim();
-    let t = t.strip_prefix('|').unwrap_or(t);
-    let t = t.strip_suffix('|').unwrap_or(t);
-    t.split('|').collect()
+    let mut out = segments(t);
+    if t.starts_with('|') {
+        out.remove(0);
+    }
+    if out.last() == Some(&"") {
+        out.pop();
+    }
+    out
 }
 
 fn is_sep(line: &str) -> bool {
+    let cells = cells(line);
     line.starts_with('|')
-        && cells(line)
+        && !cells.is_empty()
+        && cells
             .iter()
             .all(|c| c.contains('-') && c.trim().chars().all(|ch| ch == '-' || ch == ':'))
 }
 
-/// Tables in `src`; always rendered as an editable grid.
-pub fn tables(src: &str, char_w: f32) -> Vec<Table> {
+/// How many spaces (0 or 1) at each end of a cell only set it off from the `|`s.
+fn cell_ends(cell: &str) -> (usize, usize) {
+    let text = !cell.trim().is_empty();
+    let one = |has: bool| (text && has) as usize;
+    (one(cell.starts_with(' ')), one(cell.ends_with(' ')))
+}
+
+/// The part of `cursor` in the `len` bytes at `start`, counted from there, if it touches them.
+pub fn cursor_in(cursor: &Option<Range<usize>>, start: usize, len: usize) -> Option<Range<usize>> {
+    let c = cursor.as_ref()?;
+    let to = |at: usize| at.clamp(start, start + len) - start;
+    (c.start <= start + len && c.end >= start).then(|| to(c.start)..to(c.end))
+}
+
+/// The text of a cell as drawn, for its width: markers are hidden unless the cursor is in it
+/// (`raw`), a formula is as many `x` as it is wide.
+fn cell_text<'a>(cell: &'a str, raw: bool, th: &Theme) -> std::borrow::Cow<'a, str> {
+    let (lead, trail) = cell_ends(cell);
+    let body = &cell[lead..cell.len() - trail];
+    if raw || !body.contains(['*', '_', '`', '~', '=', '[', '$', '{', '\\']) {
+        return body.into();
+    }
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = f32::INFINITY;
+    let mut w = Writer {
+        job: &mut job,
+        th,
+        show: false,
+        src: body,
+        cursor: None,
+    };
+    w.inline(
+        body,
+        &TextFormat {
+            font_id: FontId::proportional(th.size),
+            ..Default::default()
+        },
+    );
+    let mut out = String::new();
+    for s in &job.sections {
+        let gap = s.format.extra_letter_spacing;
+        if gap > 0.0 {
+            out.extend(std::iter::repeat_n('x', (gap / th.char_w).ceil() as usize));
+        } else if s.format.font_id.size > 1.0 {
+            out.push_str(&job.text[s.byte_range.start.0..s.byte_range.end.0]);
+        }
+    }
+    out.into()
+}
+
+/// A cell of a wrapping row, laid out on its own. `near` = the cursor/selection in `body`.
+pub fn cell_job(
+    body: &str,
+    header: bool,
+    near: Option<Range<usize>>,
+    th: &Theme,
+    w: f32,
+) -> LayoutJob {
+    let mut job = layout(body, None, near, th, w);
+    if header {
+        for s in &mut job.sections {
+            s.format.font_id.family = bold_family();
+        }
+    }
+    job
+}
+
+/// Tables in `src`, laid out to fit `wrap`; always rendered as an editable grid.
+pub fn tables(src: &str, th: &Theme, wrap: f32, cursor: &Option<Range<usize>>) -> Vec<Table> {
     let lines: Vec<&str> = src.split('\n').collect();
     let mut out = vec![];
     let mut i = 0;
@@ -590,31 +732,88 @@ pub fn tables(src: &str, char_w: f32) -> Vec<Table> {
         while last + 1 < lines.len() && lines[last + 1].starts_with('|') {
             last += 1;
         }
-        {
-            let n = cells(lines[i]).len();
-            let mut w = vec![0.0f32; n];
-            for (k, l) in lines[i..=last].iter().enumerate() {
-                if k == 1 {
-                    continue;
-                }
-                for (c, cell) in cells(l).iter().take(n).enumerate() {
-                    w[c] = w[c].max(cell.chars().count() as f32 * char_w);
-                }
+        let n = cells(lines[i]).len();
+        let rows: Vec<Vec<_>> = lines[i..=last]
+            .iter()
+            .enumerate()
+            .map(|(k, l)| {
+                let mut cells = cells(l);
+                cells.truncate(if k == 1 { 0 } else { n });
+                let text = |c: &&'_ str| {
+                    let start = c.as_ptr() as usize - src.as_ptr() as usize;
+                    cell_text(c, cursor_in(cursor, start, c.len()).is_some(), th).into_owned()
+                };
+                cells.iter().map(text).collect()
+            })
+            .collect();
+        let width = |t: &String| t.chars().count() as f32 * th.char_w;
+        let mut w = vec![0.0f32; n];
+        for row in &rows {
+            for (x, t) in w.iter_mut().zip(row) {
+                *x = x.max(width(t));
             }
-            let mut cols = vec![0.0];
-            for x in w {
-                cols.push(cols.last().unwrap() + x + 2.0 * PAD);
-            }
-            out.push(Table {
-                first: i,
-                last,
-                sep: i + 1,
-                cols,
-            });
         }
+        // too wide: narrow the columns (8px of room for the hidden pipes), each down to
+        // its longest word if there is room for that, the rest shared out by width
+        let room = wrap - 8.0 - 2.0 * PAD * n as f32;
+        let total: f32 = w.iter().sum();
+        if total > room {
+            let mut min = vec![th.char_w; n];
+            for row in &rows {
+                for (m, t) in min.iter_mut().zip(row) {
+                    // a long word is broken anyway: it can't starve the other columns
+                    let word = t.split(' ').map(|w| w.chars().count()).max();
+                    *m = m.max(word.unwrap_or(1).min(12) as f32 * th.char_w);
+                }
+            }
+            let least: f32 = min.iter().sum();
+            for (x, m) in w.iter_mut().zip(&min) {
+                *x = if least < room {
+                    m + (*x - m) * (room - least) / (total - least)
+                } else {
+                    m * room / least
+                };
+            }
+        }
+        let mut cols = vec![0.0];
+        for x in &w {
+            cols.push(cols.last().unwrap() + x + 2.0 * PAD);
+        }
+        let mut align = vec![0.0; n];
+        for (a, c) in align.iter_mut().zip(cells(lines[i + 1])) {
+            let c = c.trim();
+            *a = match (c.starts_with(':'), c.ends_with(':')) {
+                (true, true) => 0.5,
+                (false, true) => 1.0,
+                _ => 0.0,
+            };
+        }
+        let wraps = |row: &Vec<String>| row.iter().zip(&w).any(|(t, x)| width(t) > x + 0.5);
+        out.push(Table {
+            first: i,
+            last,
+            sep: i + 1,
+            cols,
+            align,
+            wraps: rows.iter().map(wraps).collect(),
+        });
         i = last + 1;
     }
     out
+}
+
+/// Width of `job.sections[from..]`, as the monospace font draws them (hidden markers are tiny).
+fn drawn_width(job: &LayoutJob, from: usize, th: &Theme) -> f32 {
+    job.sections[from..]
+        .iter()
+        .map(|s| {
+            let n = job.text[s.byte_range.start.0..s.byte_range.end.0]
+                .chars()
+                .count() as f32;
+            let w = th.char_w * s.format.font_id.size / th.size;
+            s.leading_space + n * (w + s.format.extra_letter_spacing)
+        })
+        .sum()
 }
 
 pub fn bold_family() -> FontFamily {
@@ -682,7 +881,7 @@ pub fn layout(
     let mut in_code = false;
     // the code block we are in: its number and language
     let (mut block_n, mut lang) = (0, String::new());
-    let tables = tables(src, th.char_w);
+    let tables = tables(src, th, wrap, &cursor);
     let hidden = TextFormat {
         font_id: FontId::proportional(0.5),
         color: Color32::TRANSPARENT,
@@ -745,7 +944,43 @@ pub fn layout(
         }
 
         // table shown as a grid: hide pipes/whitespace, pad cells to the column edges
-        if let Some(t) = tables.iter().find(|t| (t.first..=t.last).contains(&idx)) {
+        let edited = reveal.as_ref().is_some_and(|r| r.contains(&idx));
+        let table = tables.iter().find(|t| (t.first..=t.last).contains(&idx));
+        // a wrapping row: hidden here, its cells painted (and edited) by `editor`
+        if let Some(t) = table
+            && t.wraps[idx - t.first]
+        {
+            let mut height = th.size * 1.6;
+            for (k, cell) in cells(line).iter().take(t.cols.len() - 1).enumerate() {
+                let body = cell.trim();
+                let start = body.as_ptr() as usize - src.as_ptr() as usize;
+                let near = cursor_in(&cursor, start, body.len());
+                let job = cell_job(body, idx == t.first, near, th, t.cell_w(k));
+                let galley = th.math.ctx.fonts_mut(|f| f.layout_job(job));
+                height = height.max(galley.size().y);
+            }
+            let tall = TextFormat {
+                line_height: Some(height + ROW_PAD),
+                ..hidden.clone()
+            };
+            // each cell's hidden text at its column, so a click lands in the cell it hits
+            let mut x = 0.0;
+            for (k, seg) in segments(line).into_iter().enumerate() {
+                if k > 0 {
+                    job.append("|", 0.0, tall.clone());
+                    x += hidden_w;
+                }
+                let space = match t.cols.get(k.wrapping_sub(1)) {
+                    Some(c) if k < t.cols.len() => (c + PAD - x).max(0.0),
+                    _ => 0.0,
+                };
+                job.append(seg, space, tall.clone());
+                x += space + seg.chars().count() as f32 * hidden_w;
+            }
+            job.append(nl, 0.0, tall);
+            continue;
+        }
+        if let Some(t) = table {
             if idx == t.sep {
                 let thin = TextFormat {
                     line_height: Some(6.0),
@@ -754,33 +989,55 @@ pub fn layout(
                 job.append(raw, 0.0, thin);
                 continue;
             }
-            let f = if idx == t.first {
-                TextFormat {
-                    font_id: FontId::new(th.size, bold_family()),
-                    ..base.clone()
-                }
+            let family = if idx == t.first {
+                bold_family()
             } else {
-                base.clone()
+                FontFamily::Proportional
+            };
+            let f = TextFormat {
+                font_id: FontId::new(th.size, family),
+                valign: Align::Center,
+                ..base.clone()
+            };
+            // the pipes make the row taller than its text, so that highlights fit the text
+            let hidden = TextFormat {
+                line_height: Some(th.size * 1.6 + ROW_PAD),
+                ..hidden.clone()
             };
             let n = t.cols.len() - 1;
+            let mut w = Writer {
+                job: &mut job,
+                th,
+                show: edited,
+                src,
+                cursor: cursor.clone(),
+            };
             let mut x = 0.0;
-            for (k, seg) in line.split('|').enumerate() {
+            for (k, seg) in segments(line).into_iter().enumerate() {
                 if k > 0 {
-                    job.append("|", 0.0, hidden.clone());
+                    w.push("|", hidden.clone());
                     x += hidden_w;
                 }
                 if seg.is_empty() {
                     continue;
                 }
                 if k == 0 || k > n {
-                    job.append(seg, 0.0, hidden.clone());
+                    w.push(seg, hidden.clone());
                     x += seg.chars().count() as f32 * hidden_w;
                     continue;
                 }
-                // whole cell incl. its spaces at normal size: real click targets, full-height cursor
+                // pad to the column edge, then the cell with its inline markdown
                 let space = (t.cols[k - 1] + PAD - x).max(0.0);
-                job.append(seg, space, f.clone());
-                x += space + seg.chars().count() as f32 * th.char_w;
+                let from = w.job.sections.len(); // the pipe before is hidden, so nothing merges back
+                w.job.append("", space, f.clone());
+                let (lead, trail) = cell_ends(seg);
+                w.push(&seg[..lead], hidden.clone());
+                w.inline(&seg[lead..seg.len() - trail], &f);
+                let free =
+                    t.cols[k] - t.cols[k - 1] - 2.0 * PAD + space - drawn_width(w.job, from, th);
+                w.job.sections[from].leading_space += free.max(0.0) * t.align[k - 1];
+                w.push(&seg[seg.len() - trail..], hidden.clone());
+                x += drawn_width(w.job, from, th);
             }
             if !nl.is_empty() {
                 job.append(nl, 0.0, base.clone());
@@ -788,13 +1045,20 @@ pub fn layout(
             continue;
         }
 
-        // a canvas space: the line hidden, as tall as the drawing `editor` paints there
+        // a canvas space or an image: the line hidden, as tall as what `editor` paints there
+        let drawn = || match canvas_embed(line) {
+            Some(_) => Some(th.size * EMBED_H),
+            None => {
+                let image = th.images.get(image_line(line)?)?;
+                Some(image_size(image.size_vec2(), th.size, wrap).y + 8.0)
+            }
+        };
         if !in_code
             && !reveal.as_ref().is_some_and(|r| r.contains(&idx))
-            && canvas_embed(line).is_some()
+            && let Some(height) = drawn()
         {
             let tall = TextFormat {
-                line_height: Some(th.size * EMBED_H),
+                line_height: Some(height),
                 ..hidden.clone()
             };
             job.append(raw, 0.0, tall);
@@ -1059,7 +1323,11 @@ impl Writer<'_> {
         let em = width / formula.size.x;
         let line = f.line_height.unwrap_or(size * 1.6);
         // room below the baseline stays what the text line has
-        let above = formula.ascent * em + line / 2.0 - self.th.baseline * size;
+        let over = formula.ascent * em - self.th.baseline * size;
+        let above = match f.valign {
+            Align::Center => 2.0 * over.max(formula.size.y * em - over),
+            _ => over + line / 2.0,
+        };
         let hidden = TextFormat {
             font_id: FontId::proportional(0.5),
             color: Color32::TRANSPARENT,
@@ -1151,6 +1419,15 @@ impl Writer<'_> {
                     self.show = line_show;
                     handled = Some(end + 1);
                 }
+            } else if rest.starts_with("\\|") {
+                // a `|` that ends no table cell
+                self.push(&s[plain..i], f.clone());
+                let near = self.cursor_near(rest, 2);
+                let line_show = std::mem::replace(&mut self.show, near);
+                self.marker("\\", f);
+                self.show = line_show;
+                self.push("|", f.clone());
+                handled = Some(2);
             } else if rest.starts_with("[[") {
                 if let Some(end) = rest[2..].find("]]") {
                     self.push(&s[plain..i], f.clone());
@@ -1479,7 +1756,8 @@ pub fn wikilinks(src: &str) -> Vec<&str> {
         while let Some(o) = rest.find("[[") {
             rest = &rest[o + 2..];
             let Some(c) = rest.find("]]") else { break };
-            let target = rest[..c].split(['|', '#']).next().unwrap_or("").trim();
+            let target = rest[..c].split(['|', '#']).next().unwrap_or("");
+            let target = target.trim().trim_end_matches('\\');
             if !target.is_empty() {
                 out.push(target);
             }
@@ -1519,7 +1797,9 @@ pub fn link_at(src: &str, at: usize) -> Option<(LinkHit, Range<usize>)> {
         if (open..=close).contains(&pos) {
             let inner = &line[open + 2..close - 2];
             let target = inner.split_once('|').map_or(inner, |(t, _)| t);
-            let hit = LinkHit::Wiki(target.trim().to_string());
+            // in tables also written `[[note\|label]]`
+            let target = target.trim().trim_end_matches('\\');
+            let hit = LinkHit::Wiki(target.to_string());
             return Some((hit, line_start + open..line_start + close));
         }
         search = close;
@@ -1572,6 +1852,7 @@ mod tests {
             }]),
             task_colors: [Color32::RED, Color32::ORANGE, Color32::GREEN],
             code_out: Rc::new([(0, 40.0)].into()),
+            images: Default::default(),
         }
     }
 
@@ -1585,6 +1866,66 @@ mod tests {
         for reveal in [None, Some(0..=0), Some(0..=20)] {
             let job = layout(src, reveal, Some(5..5), &th(), 500.0);
             assert_eq!(job.text, src);
+        }
+    }
+
+    #[test]
+    fn images_get_their_room() {
+        let src = "é\n![a](x (1).png)\n~~~\n![a](x (1).png)\n~~~\ntext ![a](b.png)\n![](a) ![](b)";
+        assert_eq!(images(src), [(1, 2, "x (1).png")]);
+        let mut th = th();
+        let pixels = eframe::egui::ColorImage::filled([400, 200], Color32::RED);
+        let t = th.math.ctx.load_texture("t", pixels, Default::default());
+        th.images = Rc::new([("x (1).png".to_string(), t)].into());
+        let tall = |reveal, wrap| {
+            let job = layout(src, reveal, None, &th, wrap);
+            assert_eq!(job.text, src);
+            let heights = job.sections.iter().filter_map(|s| s.format.line_height);
+            heights.filter(|h| *h > 100.0).collect::<Vec<_>>()
+        };
+        assert_eq!(tall(None, 700.0), [208.0]);
+        assert_eq!(tall(None, 200.0), [108.0]); // shrunk to the text's width
+        assert!(tall(Some(1..=1), 700.0).is_empty()); // being edited
+        assert_eq!(image_size(Vec2::new(100.0, 6000.0), 15.0, 700.0).y, 600.0);
+    }
+
+    #[test]
+    fn table_cells_styled_and_aligned() {
+        let src = "| A | B |\n|---|---|\n| **bold** | x |\n| plain | `c` |";
+        let th = th();
+        let job = layout(src, None, None, &th, 500.0);
+        assert_eq!(job.text, src);
+        let sec = |needle: &str| {
+            let at = src.find(needle).unwrap();
+            job.sections
+                .iter()
+                .position(|s| s.byte_range.start.0 <= at && at < s.byte_range.end.0)
+                .unwrap()
+        };
+        // ** hidden, the word bold
+        assert!(job.sections[sec("**bold")].format.font_id.size < 1.0);
+        assert_eq!(
+            job.sections[sec("bold**")].format.font_id.family,
+            bold_family()
+        );
+        // the second cell's text starts at its column edge on every row
+        let col = tables(src, &th, 500.0, &None)[0].cols[1] + PAD;
+        for row in [2, 3] {
+            let start: usize = src.split('\n').take(row).map(|l| l.len() + 1).sum();
+            let cell = start + src[start + 1..].find('|').unwrap() + 2;
+            let first = job
+                .sections
+                .iter()
+                .position(|s| s.byte_range.start.0 == start)
+                .unwrap();
+            let last = job
+                .sections
+                .iter()
+                .position(|s| s.byte_range.start.0 == cell)
+                .unwrap();
+            let x = drawn_width(&job, first, &th) - drawn_width(&job, last, &th)
+                + job.sections[last].leading_space;
+            assert!((x - col).abs() < 0.01, "row {row}: {x} vs {col}");
         }
     }
 
@@ -1853,12 +2194,89 @@ mod tests {
     }
 
     #[test]
-    fn table_detected_unless_revealed() {
+    fn table_columns_fit_their_text() {
+        let mut th = th();
+        th.char_w = 10.0;
+        crate::theme::install_fonts(&th.math.ctx);
+        // fonts are there from the first frame on
+        let mut out = th.math.ctx.run_ui(Default::default(), |_| {});
+        out.textures_delta.clear();
+        let get = |src: &str, wrap: f32| tables(src, &th, wrap, &None);
         let src = "intro\n| A | B |\n| --- | --- |\n| long cell | x |";
-        let t = tables(src, 10.0);
+        let t = get(src, f32::INFINITY);
         assert_eq!((t.len(), t[0].first, t[0].sep, t[0].last), (1, 1, 2, 3));
-        assert_eq!(t[0].cols, vec![0.0, 130.0, 180.0]);
-        assert!(tables("| not | a table |\ntext", 10.0).is_empty());
+        assert_eq!(t[0].cols, [0.0, 110.0, 140.0]);
+        assert_eq!(t[0].wraps, [false, false, false]);
+        assert!(get("| not | a table |\ntext", f32::INFINITY).is_empty());
+        assert!(get("| a |\n|", f32::INFINITY).is_empty());
+        // too wide: columns narrowed to fit, the long cell wraps
+        let t = get(src, 120.0);
+        assert!(t[0].cols[1] < 110.0);
+        assert_eq!(t[0].wraps, [false, false, true]);
+        // narrowed, but never below a column's longest word
+        let t = &get(
+            "| **Approach** | x |\n|---|---|\n| a | one two three four five six seven |",
+            200.0,
+        )[0];
+        assert!(
+            t.cols[1] - 2.0 * PAD >= 80.0 && t.cols[2] <= 192.0,
+            "{:?}",
+            t.cols
+        );
+        assert_eq!(t.wraps, [false, false, true]);
+        // one very long word doesn't squeeze the other columns below their words
+        let long =
+            "| Environment | x |\n|---|---|\n| a | sfsfdsfsdfsdfsdfsdfdsfsdfdsfssdfsdfsdfsfdsdsf |";
+        let t = &get(long, 300.0)[0];
+        assert!(t.cols[1] - 2.0 * PAD >= 110.0, "{:?}", t.cols);
+        for src in [src, long] {
+            for wrap in [138.0, 60.0] {
+                for reveal in [None, Some(3..=3)] {
+                    assert_eq!(layout(src, reveal, None, &th, wrap).text, src);
+                }
+            }
+        }
+        // hidden markdown takes no room, but does while the cursor is in the cell
+        let src = "| [ab](https://example.com) | $x$ |\n|---|---|\n| **abc** | |";
+        assert_eq!(get(src, f32::INFINITY)[0].cols[1], 50.0);
+        let edited = tables(src, &th, f32::INFINITY, &Some(5..5));
+        assert_eq!(edited[0].cols[1], 270.0);
+    }
+
+    #[test]
+    fn table_cells_split_and_align() {
+        assert_eq!(
+            cells(r"| a \| b | [[N|l]] | [[N\|é]] |"),
+            [r" a \| b ", " [[N|l]] ", r" [[N\|é]] "]
+        );
+        assert_eq!(cells("| [[open | b |  "), [" [[open ", " b "]);
+        assert_eq!(cells("|a||"), ["a", ""]);
+        assert_eq!(cells("| a | |"), [" a ", " "]);
+        assert_eq!(cells(r"| a\"), [r" a\"]);
+        assert!(matches!(link_at(r"[[N\|é]]", 3), Some((LinkHit::Wiki(t), _)) if t == "N"));
+        assert_eq!(wikilinks(r"[[N\|é]]"), ["N"]);
+
+        let src = "| wide one | wide two | wide 3 |\n|:--|:-:|--:|\n| a | bb | c |";
+        let th = th();
+        let t = &tables(src, &th, 700.0, &None)[0];
+        assert_eq!(t.align, [0.0, 0.5, 1.0]);
+        let job = layout(src, None, None, &th, 700.0);
+        assert_eq!(job.text, src);
+        // where the text of a cell starts
+        let x = |text: &str| {
+            let at = src.rfind(text).unwrap();
+            let k = job.sections.iter().position(|s| s.byte_range.start.0 == at);
+            let line = src[..at].rfind('\n').unwrap() + 1;
+            let first = job
+                .sections
+                .iter()
+                .position(|s| s.byte_range.start.0 == line);
+            drawn_width(&job, first.unwrap(), &th) - drawn_width(&job, k.unwrap(), &th)
+        };
+        assert!((x("a |") - PAD).abs() < 1.0);
+        let middle = (t.cols[1] + t.cols[2]) / 2.0;
+        assert!((x("bb |") + th.char_w - middle).abs() < 1.0);
+        assert!((x("c |") + th.char_w + PAD - t.cols[3]).abs() < 1.0);
     }
 
     #[test]

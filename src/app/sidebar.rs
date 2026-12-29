@@ -106,6 +106,9 @@ impl Notefy {
             );
             // version first, so a long vault name gives way to it
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if icon_button(ui, icon::GEAR, "Settings", self.settings_open).clicked() {
+                    self.settings_open = true;
+                }
                 let version = concat!("v", env!("CARGO_PKG_VERSION"));
                 ui.label(RichText::new(version).size(11.0).color(p.muted));
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -159,7 +162,7 @@ impl Notefy {
             egui::vec2(w, 40.0),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
-                let icons = 7.0;
+                let icons = if self.beta { 8.0 } else { 7.0 };
                 ui.add_space(((w - icons * ICON_BTN - (icons - 1.0) * 4.0) / 2.0).max(0.0));
                 if icon_button(ui, icon::NEW_NOTE, "New note (Ctrl+N)", false).clicked() {
                     self.new_note();
@@ -187,7 +190,7 @@ impl Notefy {
                     self.open_view(View::Todo);
                 }
                 let ai = self.view() == Some(View::Companion);
-                if icon_button(ui, icon::SPARKLE, "Notefy AI", ai).clicked() {
+                if self.beta && icon_button(ui, icon::AI, "Notefy AI", ai).clicked() {
                     self.open_view(View::Companion);
                 }
                 let any_open = !self.expanded.is_empty();

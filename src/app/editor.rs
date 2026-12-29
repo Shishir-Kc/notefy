@@ -1,6 +1,7 @@
 //! The live-preview editor: text input, `[[` link suggestions, link clicks,
 //! Ctrl+click previews and inserting text/images/tables at the cursor.
 
+use super::images::draw_images;
 use super::widgets::{fit_width, note_row_text};
 use super::*;
 use crate::{icon, live, vault::*};
@@ -35,6 +36,7 @@ impl Notefy {
             tasks: self.tasks.clone(),
             task_colors: p.task,
             code_out: self.code_gaps.clone(),
+            images: Default::default(),
         }
     }
 
@@ -110,7 +112,8 @@ impl Notefy {
             });
 
         self.code_gaps = self.code_gaps(&ctx);
-        let theme = self.live_theme(&ctx);
+        let mut theme = self.live_theme(&ctx);
+        theme.images = self.note_images(&ctx);
 
         // `[[query` or `{query` right before the cursor -> suggestion popup. Esc already dropped
         // focus this pass (egui does that first), hence "had focus last frame" too.
@@ -201,7 +204,7 @@ impl Notefy {
                 .is_some_and(|s| s.start < span.end && s.end > span.start)
         };
 
-        let tables = live::tables(&self.buffer, theme.char_w);
+        let tables = live::tables(&self.buffer, &theme, f32::INFINITY, &None);
         // Enter inside a cell would split the row and break the table
         if reveal.as_ref().is_some_and(|r| {
             tables
@@ -216,6 +219,8 @@ impl Notefy {
         let find_at = self.find_at;
         let find = self.find.clone().unwrap_or_default();
         let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| {
+            // what follows needs it before the next TextEdit is shown
+            ui.ctx().data_mut(|d| d.insert_temp(id.with("wrap"), wrap));
             let mut job = live::layout(
                 text.as_str(),
                 reveal.clone(),
@@ -246,6 +251,9 @@ impl Notefy {
             ctx.memory_mut(|m| m.request_focus(title_id()));
         }
         let mut title_resp = None;
+        // the title wraps, but is one line of text: Enter ends it
+        let title_done = ctx.memory(|m| m.has_focus(title_id()))
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
 
         egui::ScrollArea::vertical()
             .id_salt("editor")
@@ -256,22 +264,35 @@ impl Notefy {
                 let pad = ((avail - MAX_TEXT_W) / 2.0).max(32.0);
                 let width = (avail - 2.0 * pad).max(120.0);
                 ui.add_space(36.0);
+                // as wide as its text, up to the page's edge; longer ones wrap
+                let title_font = FontId::new(28.0, live::bold_family());
+                let title_w = ui.fonts_mut(|f| {
+                    let text =
+                        f.layout_no_wrap(self.title_edit.clone(), title_font.clone(), p.text);
+                    text.size().x + 4.0
+                });
+                let title_w = title_w.min(avail - pad - 32.0).max(width);
                 ui.horizontal(|ui| {
                     ui.add_space(pad);
                     title_resp = Some(
                         ui.add(
-                            egui::TextEdit::singleline(&mut self.title_edit)
+                            egui::TextEdit::multiline(&mut self.title_edit)
+                                .desired_rows(1)
+                                .return_key(None)
                                 .id(title_id())
                                 .frame(egui::Frame::NONE)
                                 .margin(Margin::ZERO)
-                                .font(FontId::new(28.0, live::bold_family()))
+                                .font(title_font)
                                 .text_color(p.text)
                                 .hint_text("Untitled")
                                 .interactive(!reading)
-                                .desired_width(width),
+                                .desired_width(title_w),
                         ),
                     );
                 });
+                if self.title_edit.contains(['\n', '\r']) {
+                    self.title_edit = self.title_edit.replace(['\n', '\r'], " "); // pasted
+                }
                 ui.add_space(22.0);
                 ui.horizontal_top(|ui| {
                     ui.add_space(pad);
@@ -286,6 +307,20 @@ impl Notefy {
                     let before = egui::text_edit::TextEditState::load(ui.ctx(), id);
                     // code block panels go here, under the text (`draw_code_blocks`)
                     let code_bg = ui.painter().add(egui::Shape::Noop);
+                    // in a wrapping table row the text is hidden: `draw_tables` draws the cursor
+                    let table_bg = ui.painter().add(egui::Shape::Noop);
+                    let wrap = ctx.data(|d| d.get_temp(id.with("wrap"))).unwrap_or(width);
+                    let cursor_stroke = ui.visuals().text_cursor.stroke;
+                    if reveal.as_ref().is_some_and(|r| {
+                        live::tables(text.as_str(), &theme, wrap, &sel_bytes)
+                            .iter()
+                            .any(|t| {
+                                (t.first..=t.last).contains(r.start())
+                                    && t.wraps[r.start() - t.first]
+                            })
+                    }) {
+                        ui.visuals_mut().text_cursor.stroke.color = Color32::TRANSPARENT;
+                    }
                     let out = egui::TextEdit::multiline(text)
                         .id(id)
                         .frame(egui::Frame::NONE)
@@ -294,10 +329,47 @@ impl Notefy {
                         .lock_focus(true)
                         .layouter(&mut layouter)
                         .show(ui);
-                    if !tables.is_empty() {
-                        draw_table_grids(ui, &out, &tables, p.border);
+                    let sel = out
+                        .cursor_range
+                        .filter(|_| out.response.has_focus())
+                        .map(|r| (r.primary.index.0, r.secondary.index.0));
+                    let cells = draw_tables(
+                        ui,
+                        (&out.galley, out.galley_pos),
+                        table_bg,
+                        &theme,
+                        &sel_bytes,
+                        sel,
+                        cursor_stroke,
+                    );
+                    let char_at = |pos| char_at(&cells, (&out.galley, out.galley_pos), pos);
+                    let press = ui.input(|i| {
+                        let p = &i.pointer;
+                        p.primary_pressed().then(|| p.press_origin()).flatten()
+                    });
+                    let pressed = press
+                        .filter(|p| {
+                            out.response.hovered() && cells.iter().any(|c| c.rect.contains(*p))
+                        })
+                        .map(char_at);
+                    if let Some(at) = pressed {
+                        // a press in a painted cell: the cursor goes where it hit that cell's text
+                        let mut st =
+                            egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
+                        let c = egui::text::CCursor::new(at);
+                        st.cursor
+                            .set_char_range(Some(egui::text::CCursorRange::one(c)));
+                        st.store(ui.ctx(), id);
                     }
                     draw_formulas(ui, &out.galley, out.galley_pos, &theme);
+                    draw_images(
+                        ui,
+                        &out.galley,
+                        out.galley_pos,
+                        &self.buffer,
+                        &reveal,
+                        &theme,
+                    );
                     let embeds = self.draw_embeds(ui, &out.galley, out.galley_pos, &reveal);
                     self.draw_code_blocks(ui, &out.galley, out.galley_pos, code_bg);
                     let boxes = draw_checkboxes(ui, &out, &self.buffer, &reveal, &theme, p.bg);
@@ -369,8 +441,7 @@ impl Notefy {
                         if embeds.iter().any(|e| e.0.contains(pos)) {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
-                        let c = out.galley.cursor_from_pos(pos - out.galley_pos);
-                        let byte = char_to_byte(&self.buffer, c.index.0);
+                        let byte = char_to_byte(&self.buffer, char_at(pos));
                         if let Some((_, span)) = live::link_at(&self.buffer, byte)
                             && byte < span.end
                             && !in_link(&span)
@@ -389,8 +460,7 @@ impl Notefy {
                                 let state = before.clone().unwrap_or_default();
                                 return Some((live::LinkHit::Wiki(t.clone()), state));
                             }
-                            let c = out.galley.cursor_from_pos(pos - out.galley_pos);
-                            let byte = char_to_byte(&self.buffer, c.index.0);
+                            let byte = char_to_byte(&self.buffer, char_at(pos));
                             let (hit, span) = live::link_at(&self.buffer, byte)?;
                             // past its end is the empty rest of the row
                             let on = byte < span.end && (ctrl || !in_link(&span));
@@ -633,14 +703,14 @@ impl Notefy {
             });
         // inline title: Enter/click away renames the file, Esc reverts
         if let Some(r) = title_resp
-            && r.lost_focus()
+            && (r.lost_focus() || title_done)
         {
             if ctx.input(|i| i.key_pressed(Key::Escape)) {
                 self.title_edit = self.current_title();
             } else {
                 self.commit_title();
             }
-            if ctx.input(|i| i.key_pressed(Key::Enter)) {
+            if title_done {
                 ctx.memory_mut(|m| m.request_focus(id));
             }
         }
@@ -896,7 +966,7 @@ impl Notefy {
         } else {
             rel
         };
-        self.insert_at_cursor(ctx, &format!("![{alt}]({link})"), false);
+        self.insert_at_cursor(ctx, &format!("![{alt}]({link})"), true);
     }
 
     pub(crate) fn show_preview(&mut self, ctx: &egui::Context, target: &str) {
@@ -964,7 +1034,10 @@ impl Notefy {
                             .max_height(h)
                             .min_scrolled_height(h)
                             .show(ui, |ui| {
+                                let bg = ui.painter().add(egui::Shape::Noop);
                                 let r = ui.label(galley.clone());
+                                let at = (&*galley, r.rect.min);
+                                draw_tables(ui, at, bg, &theme, &None, None, Stroke::NONE);
                                 draw_formulas(ui, &galley, r.rect.min, &theme);
                             });
                     });
@@ -982,42 +1055,131 @@ impl Notefy {
 const PREVIEW_W: f32 = 520.0;
 const PREVIEW_H: f32 = 520.0;
 
-/// Grid lines over tables that `live::layout` rendered as aligned cells.
-fn draw_table_grids(
+/// A cell of a wrapping table row, painted on its own.
+pub(crate) struct TableCell {
+    rect: egui::Rect,
+    pos: egui::Pos2,
+    galley: std::sync::Arc<egui::Galley>,
+    /// Char index of its text in the note.
+    at: usize,
+}
+
+/// The char of the note at `pos`: the hidden text under a painted cell is squeezed into a few
+/// pixels, so there the cell itself tells. `text` = the note's galley and where it is.
+pub(crate) fn char_at(
+    cells: &[TableCell],
+    text: (&egui::Galley, egui::Pos2),
+    pos: egui::Pos2,
+) -> usize {
+    match cells.iter().find(|c| c.rect.contains(pos)) {
+        Some(c) => c.at + c.galley.cursor_from_pos(pos - c.pos).index.0,
+        None => text.0.cursor_from_pos(pos - text.1).index.0,
+    }
+}
+
+/// Paint the grids of the tables in `text` (a galley made with `live::layout`, and where it
+/// is), their headers' background into the slot `bg` under it, and the cells of the rows that
+/// wrap. `cursor` = as given to `live::layout`; `sel` = the cursor and the other end of the
+/// selection now (chars). Returns the painted cells, for `char_at`.
+pub(crate) fn draw_tables(
     ui: &egui::Ui,
-    out: &egui::text_edit::TextEditOutput,
-    tables: &[live::Table],
-    color: Color32,
-) {
+    (text_galley, text_pos): (&egui::Galley, egui::Pos2),
+    bg: egui::layers::ShapeIdx,
+    th: &live::Theme,
+    cursor: &Option<std::ops::Range<usize>>,
+    sel: Option<(usize, usize)>,
+    cursor_stroke: Stroke,
+) -> Vec<TableCell> {
+    let mut painted = vec![];
+    // the columns `live::layout` used: same text, same wrap width
+    let job = &text_galley.job;
+    let text = job.text.as_str();
+    let tables = live::tables(text, th, job.wrap.max_width, cursor);
+    if tables.is_empty() {
+        return painted;
+    }
+    let src: Vec<&str> = text.split('\n').collect();
     // screen rect of every source line (a wrapped line spans several galley rows)
     let mut lines: Vec<egui::Rect> = vec![];
     let mut cur: Option<egui::Rect> = None;
-    for row in &out.galley.rows {
-        let r = row.rect().translate(out.galley_pos.to_vec2());
+    for row in &text_galley.rows {
+        let r = row.rect().translate(text_pos.to_vec2());
         cur = Some(cur.map_or(r, |c| c.union(r)));
         if row.ends_with_newline {
             lines.extend(cur.take());
         }
     }
     lines.extend(cur);
-    let stroke = Stroke::new(1.0, color);
+    let stroke = Stroke::new(1.0, crate::theme::DARK.border);
     let painter = ui.painter();
-    for t in tables {
-        let (Some(top), Some(bottom)) = (lines.get(t.first), lines.get(t.last)) else {
+    let mut heads = vec![];
+    for t in &tables {
+        let (Some(head), Some(end)) = (lines.get(t.first), lines.get(t.last)) else {
             continue;
         };
-        let (top, bottom, left) = (top.top(), bottom.bottom(), out.galley_pos.x);
-        for &x in &t.cols {
-            painter.vline(left + x, top..=bottom, stroke);
-        }
+        let left = text_pos.x;
         let span = left..=left + t.cols.last().copied().unwrap_or(0.0);
-        painter.hline(span.clone(), top, stroke);
-        for l in (t.first..=t.last).filter(|&l| l != t.first) {
-            if let Some(r) = lines.get(l) {
-                painter.hline(span.clone(), r.bottom(), stroke);
+        // the line under the header is that of the `|---|` row
+        let body = lines[t.sep].bottom();
+        heads.push(egui::Shape::rect_filled(
+            egui::Rect::from_x_y_ranges(span.clone(), head.top()..=body),
+            0.0,
+            th.code_bg.gamma_multiply(0.5),
+        ));
+        for &x in &t.cols {
+            painter.vline(left + x, head.top()..=end.bottom(), stroke);
+        }
+        painter.hline(span.clone(), head.top(), stroke);
+        for r in &lines[t.sep..=t.last] {
+            painter.hline(span.clone(), r.bottom(), stroke);
+        }
+        for l in (t.first..=t.last).filter(|l| t.wraps[l - t.first]) {
+            let r = lines[l];
+            for (k, cell) in live::cells(src[l])
+                .iter()
+                .take(t.cols.len() - 1)
+                .enumerate()
+            {
+                let body = cell.trim();
+                // char range of the cell's text in the note (cells are slices of `text`)
+                let start = body.as_ptr() as usize - text.as_ptr() as usize;
+                let c0 = text[..start].chars().count();
+                let c1 = c0 + body.chars().count();
+                let near = live::cursor_in(cursor, start, body.len());
+                let w = t.cell_w(k);
+                let mut job = live::cell_job(body, l == t.first, near.clone(), th, w);
+                if let Some(n) = near.filter(|n| !n.is_empty()) {
+                    live::highlight(&mut job, &[n], ui.visuals().selection.bg_fill);
+                }
+                let galley = painter.layout_job(job);
+                // shortcut: a cell of several lines is moved as a whole, set each line if that
+                // looks wrong in centered columns
+                let free = (w - galley.size().x).max(0.0) * t.align[k];
+                let pos = egui::pos2(
+                    left + t.cols[k] + live::PAD + free,
+                    r.top() + live::ROW_PAD / 2.0,
+                );
+                painter.galley(pos, galley.clone(), th.text);
+                draw_formulas(ui, &galley, pos, th);
+                if let Some((p, _)) = sel.filter(|&(p, _)| (c0..=c1).contains(&p)) {
+                    let at = galley.pos_from_cursor(egui::text::CCursor::new(p - c0));
+                    let y = (pos.y + at.top())..=(pos.y + at.bottom());
+                    painter.vline(pos.x + at.left(), y, cursor_stroke);
+                }
+                painted.push(TableCell {
+                    rect: egui::Rect::from_x_y_ranges(
+                        (left + t.cols[k])..=(left + t.cols[k + 1]),
+                        r.y_range(),
+                    ),
+                    pos,
+                    galley,
+                    at: c0,
+                });
             }
         }
     }
+    painter.set(bg, egui::Shape::Vec(heads));
+    painted
 }
 
 /// Checkboxes in the gap `live::layout` leaves before hidden `- [ ]` markers.
@@ -1081,7 +1243,12 @@ pub(crate) fn draw_formulas(
             egui::pos2(pos.x + (room - size.x) / 2.0, row.center().y - size.y / 2.0)
         } else {
             // text sits at the bottom of a row made taller by a formula
-            let baseline = row.bottom() - f.line_height / 2.0 + th.baseline * em;
+            let middle = if f.centered {
+                row.center().y
+            } else {
+                row.bottom() - f.line_height / 2.0
+            };
+            let baseline = middle + th.baseline * em;
             let top = (baseline - f.formula.ascent * em).min(row.bottom() - size.y);
             egui::pos2(row.left() - f.gap, top)
         };
@@ -1427,6 +1594,60 @@ mod tests {
     }
 
     #[test]
+    fn long_titles_are_shown_whole() {
+        let dir = std::env::temp_dir().join(format!("notefy-title-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let note = dir.join("a.md");
+        fs::write(&note, "text").unwrap();
+        let mut app = Notefy::with_vault(dir.clone());
+        app.open(note);
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let run = |app: &mut Notefy, w: f32, events: Vec<egui::Event>| {
+            // a response is told a frame late
+            for events in [events, vec![]] {
+                let size = egui::vec2(w, 600.0);
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    events,
+                    ..Default::default()
+                };
+                ctx.run_ui(input, |ui| app.editor(ui))
+                    .textures_delta
+                    .clear();
+            }
+            ctx.read_response(title_id()).unwrap().rect
+        };
+        let short = run(&mut app, 1100.0, vec![]);
+        let long = "Why lichivi period is known as golden period";
+        app.title_edit = long.into();
+        let wide = run(&mut app, 1100.0, vec![]);
+        assert!(wide.width() > short.width() && wide.right() <= 1100.0);
+        assert_eq!(wide.height(), short.height()); // one line
+        let narrow = run(&mut app, 500.0, vec![]);
+        assert!(narrow.right() <= 500.0 && narrow.height() > 1.5 * short.height());
+
+        // Enter renames and goes on to the text; no line break gets into the name
+        ctx.memory_mut(|m| m.request_focus(title_id()));
+        run(&mut app, 500.0, vec![]);
+        run(&mut app, 500.0, vec![egui::Event::Paste("\n".into())]);
+        assert!(!app.title_edit.contains('\n'));
+        let enter = egui::Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        run(&mut app, 500.0, vec![enter]);
+        assert!(dir.join(format!("{long}.md")).exists());
+        assert_eq!(app.buffer, "text");
+        assert!(ctx.memory(|m| m.has_focus(editor_id())));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn right_clicking_selection_bolds_and_searches() {
         use egui::{Event as E, Modifiers, PointerButton, pos2, text::CCursor, vec2};
         let dir = std::env::temp_dir().join(format!("notefy-selmenu-{}", std::process::id()));
@@ -1526,6 +1747,71 @@ mod tests {
         );
         assert_eq!(app.buffer, "**hello** world");
 
+        app.dirty = false;
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn click_in_wrapped_table_cell_puts_cursor_there() {
+        let dir = std::env::temp_dir().join(format!("notefy-table-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let note = dir.join("t.md");
+        let body = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi pi";
+        fs::write(&note, format!("| A | B |\n|---|---|\n| x | {body} |")).unwrap();
+        let mut app = Notefy::with_vault(dir.clone());
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let frame = |app: &mut Notefy, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                events,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(500.0, 600.0),
+                )),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| app.editor(ui));
+            out.textures_delta.clear();
+            out
+        };
+        app.open(note);
+        frame(&mut app, vec![]);
+        let out = frame(&mut app, vec![]);
+        // the wrapping cell is painted on its own: find it among the shapes
+        let (pos, galley) = out
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.job.text == body => {
+                    Some((t.pos, t.galley.clone()))
+                }
+                _ => None,
+            })
+            .expect("cell painted wrapped");
+        assert!(galley.rows.len() > 1);
+        let g = body.find("gamma").unwrap();
+        let at = pos
+            + galley
+                .pos_from_cursor(CCursor::new(g))
+                .left_center()
+                .to_vec2()
+            + egui::vec2(1.0, 0.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(&mut app, vec![egui::Event::PointerMoved(at)]);
+        frame(&mut app, vec![button(true)]);
+        frame(&mut app, vec![button(false)]);
+        frame(&mut app, vec![]);
+        let want = app.buffer.find("gamma").unwrap();
+        assert_eq!(app.cursor_bytes(&ctx), (want, want));
+        // typing goes there, the row stays a painted grid row
+        frame(&mut app, vec![egui::Event::Text("Z".into())]);
+        assert!(app.buffer.contains("beta Zgamma"));
         app.dirty = false;
         let _ = fs::remove_dir_all(&dir);
     }

@@ -43,6 +43,11 @@ export function bucket(env: Env) {
 				body,
 				headers: { "content-type": type, "x-amz-meta-src": meta.src, "x-amz-meta-mtime": meta.mtime },
 			}),
+		/** The notes under `root`, relative to it; hidden ones left out. */
+		async notes(root: string): Promise<string[]> {
+			const files = (await this.list(root)).map((k) => k.slice(root.length));
+			return files.filter((r) => r.toLowerCase().endsWith(".md") && !r.split("/").some((s) => s.startsWith(".")));
+		},
 		/** Every key under `prefix`, following ListObjectsV2 pagination. Throws if B2 fails. */
 		async list(prefix: string): Promise<string[]> {
 			const keys: string[] = [];

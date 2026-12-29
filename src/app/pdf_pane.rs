@@ -80,21 +80,9 @@ impl Notefy {
             self.switch_pdf(i);
             return;
         }
-        let ctx = ctx.clone();
-        self.pdfs.push(Pane::Pdf(PdfPane {
-            doc: pdf::open(path.clone(), move || ctx.request_repaint()),
-            path,
-            sizes: None,
-            zoom: 1.0,
-            scale: 0.0,
-            offset: Vec2::ZERO,
-            fresh: true,
-            pages: HashMap::new(),
-            waiting: false,
-            texts: HashMap::new(),
-            selection: None,
-            copy: false,
-        }));
+        let file = path.clone();
+        let source = move || fs::read(file).map(Arc::new);
+        self.pdfs.push(Pane::Pdf(PdfPane::new(ctx, path, source)));
         self.switch_pdf(self.pdfs.len() - 1);
     }
 
@@ -211,7 +199,9 @@ impl Notefy {
                             Vec2::splat(ICON_BTN),
                         );
                         let on = self.companion_shown();
-                        if icon_button_at(ui, ai, icon::SPARKLE, "Ask Notefy AI", on).clicked() {
+                        if self.beta
+                            && icon_button_at(ui, ai, icon::AI, "Ask Notefy AI", on).clicked()
+                        {
                             self.toggle_companion_tab();
                         }
                     });
@@ -272,6 +262,35 @@ impl Notefy {
 }
 
 impl PdfPane {
+    /// Show the PDF `source` gives (read on a worker thread), named by `path`.
+    pub(crate) fn new(
+        ctx: &egui::Context,
+        path: PathBuf,
+        source: impl FnOnce() -> std::io::Result<Arc<Vec<u8>>> + Send + 'static,
+    ) -> Self {
+        let ctx = ctx.clone();
+        Self {
+            doc: pdf::open(source, move || ctx.request_repaint()),
+            path,
+            sizes: None,
+            zoom: 1.0,
+            scale: 0.0,
+            offset: Vec2::ZERO,
+            fresh: true,
+            pages: HashMap::new(),
+            waiting: false,
+            texts: HashMap::new(),
+            selection: None,
+            copy: false,
+        }
+    }
+
+    /// Is a page on screen? (tests)
+    #[cfg(test)]
+    pub(crate) fn drawn(&self) -> bool {
+        self.pages.values().any(|p| p.1.is_some())
+    }
+
     /// Take in what the worker finished.
     fn events(&mut self, ctx: &egui::Context) {
         loop {
@@ -402,7 +421,7 @@ impl PdfPane {
     }
 
     /// Draw the bar and the pages. `pinch`: the touchpad's zoom this frame (`gestures`).
-    fn show(&mut self, ui: &mut egui::Ui, p: &Palette, pinch: f32) {
+    pub(crate) fn show(&mut self, ui: &mut egui::Ui, p: &Palette, pinch: f32) {
         self.events(ui.ctx());
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         ui.spacing_mut().scroll.fade.strength = 0.0; // looks like dirt on white pages
@@ -419,11 +438,20 @@ impl PdfPane {
         let sizes = match &self.sizes {
             Some(Ok(s)) => s.clone(),
             other => {
-                let text = match other {
-                    Some(Err(e)) => e.as_str(),
-                    _ => "Opening…",
-                };
-                ui.centered_and_justified(|ui| ui.label(RichText::new(text).color(p.muted)));
+                if let Some(Err(e)) = other {
+                    let text = RichText::new(e).color(p.muted);
+                    ui.centered_and_justified(|ui| ui.label(text));
+                    return;
+                }
+                let middle = ui.available_rect_before_wrap().center();
+                spinner(ui, middle - vec2(0.0, 24.0), p.link);
+                ui.painter().text(
+                    middle + vec2(0.0, 16.0),
+                    Align2::CENTER_CENTER,
+                    "Opening…",
+                    FontId::proportional(14.0),
+                    p.muted,
+                );
                 return;
             }
         };
@@ -511,7 +539,8 @@ impl PdfPane {
                             Color32::DARK_GRAY,
                         );
                     }
-                    None => {}
+                    // in the middle of the part in view
+                    None => spinner(ui, r.intersect(view).center(), Color32::GRAY),
                 }
                 if let Some(t) = self.texts.get(&i) {
                     for l in pdf::lines_of(t, self.selected(i)) {
@@ -595,6 +624,12 @@ impl PdfPane {
             }
         });
     }
+}
+
+/// A turning circle around `at`, while something is being made.
+fn spinner(ui: &egui::Ui, at: egui::Pos2, color: Color32) {
+    let rect = Rect::from_center_size(at, Vec2::splat(32.0));
+    egui::Spinner::new().color(color).paint_at(ui, rect);
 }
 
 #[cfg(test)]

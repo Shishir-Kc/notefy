@@ -202,6 +202,22 @@ pub(crate) fn find_canvas(vault: &Path, dir: &Path, target: &str) -> Option<Path
     file_among(&vault_files(vault), vault, dir, target, is_canvas)
 }
 
+/// The image a link in a note in `dir` means: relative to the note, else to the vault. Only in
+/// the vault, checked before the disk is touched: it is read without a click, and the note can
+/// be someone else's.
+pub(crate) fn find_image(vault: &Path, dir: &Path, target: &str) -> Option<PathBuf> {
+    let kind = |p: &Path| {
+        let x = p.extension().unwrap_or_default().to_ascii_lowercase();
+        ["png", "jpg", "jpeg", "gif", "webp", "bmp"].contains(&&*x.to_string_lossy())
+    };
+    let raw = link_path(target);
+    let decoded = percent_decode(raw);
+    [raw, &decoded]
+        .into_iter()
+        .flat_map(|t| [dir, vault].map(|base| tidy(&base.join(t))))
+        .find(|p| kind(p) && p.starts_with(tidy(vault)) && p.is_file())
+}
+
 /// The file of the kind `is` that a link means (see `find_pdf`).
 pub(crate) fn file_among(
     files: &[PathBuf],
@@ -782,6 +798,31 @@ mod tests {
             relative_path(&v.join("English"), Path::new("/v/attachments/a.png")),
             PathBuf::from("../attachments/a.png")
         );
+    }
+
+    #[test]
+    fn images_only_from_the_vault() {
+        let root = std::env::temp_dir().join(format!("notefy-image-{}", std::process::id()));
+        let v = root.join("v");
+        fs::create_dir_all(v.join("sub")).unwrap();
+        for f in ["v/a b.PNG", "v/x.svg", "secret.png"] {
+            fs::write(root.join(f), "").unwrap();
+        }
+        let find = |t: &str| find_image(&v, &v.join("sub"), t);
+        for yes in ["../a%20b.PNG", "<../a b.PNG>", "a b.PNG"] {
+            assert_eq!(find(yes), Some(v.join("a b.PNG")), "{yes}");
+        }
+        let outside = root.join("secret.png").to_string_lossy().into_owned();
+        for no in [
+            "../../secret.png",
+            &outside,
+            "../x.svg",
+            "gone.png",
+            "https://x.y/a.png",
+        ] {
+            assert_eq!(find(no), None, "{no}");
+        }
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

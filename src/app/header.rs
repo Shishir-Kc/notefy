@@ -90,11 +90,11 @@ impl Notefy {
         let tab = &self.tabs[self.active];
         let (can_back, can_fwd) = (!tab.back.is_empty(), !tab.fwd.is_empty());
         let (mut back, mut fwd, mut bookmark, mut delete) = (false, false, false, false);
-        let mut ai = false;
         let mut read = false;
         let reading = self.reading();
         let mut pick_image = false;
         let mut share = false;
+        let mut export = false;
         let mut invite = false;
         let mut math = false;
         let mut table: Option<(usize, usize)> = None;
@@ -186,6 +186,12 @@ impl Notefy {
                             share = true;
                             ui.close();
                         }
+                        // a note, not a canvas or code file
+                        let pdf = egui::Button::new(format!("{}  Export to PDF…", icon::PDF));
+                        if ui.add_enabled(self.view().is_none(), pdf).clicked() {
+                            export = true;
+                            ui.close();
+                        }
                         if self.cloud.is_none()
                             && ui
                                 .button(format!("{}  Invitation code…", icon::KEY))
@@ -207,8 +213,6 @@ impl Notefy {
                     "Bookmark this note"
                 };
                 bookmark = icon_button(ui, icon::BOOKMARK, tip, marked).clicked();
-                let on = self.companion_shown();
-                ai = icon_button(ui, icon::SPARKLE, "Ask Notefy AI beside this note", on).clicked();
                 let tip = if reading {
                     "Reading mode — click to edit (Ctrl+E)"
                 } else {
@@ -223,9 +227,6 @@ impl Notefy {
         }
         if bookmark {
             self.toggle_bookmark();
-        }
-        if ai {
-            self.toggle_companion_tab();
         }
         if read {
             self.toggle_reading();
@@ -252,6 +253,9 @@ impl Notefy {
         }
         if share {
             self.open_share();
+        }
+        if export {
+            self.open_export(&ctx);
         }
     }
 }

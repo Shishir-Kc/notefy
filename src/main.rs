@@ -10,6 +10,7 @@ mod cloud;
 mod code;
 mod companion;
 mod config;
+mod export;
 mod gestures;
 mod keybinds;
 mod live;

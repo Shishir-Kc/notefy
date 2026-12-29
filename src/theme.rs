@@ -1,7 +1,10 @@
 //! Look & feel: color palette, egui style, bundled fonts and Nerd Font icons.
 
 use crate::live;
-use eframe::egui::{self, Color32, CornerRadius, FontId, Stroke, TextStyle};
+use eframe::{
+    egui::{self, Color32, CornerRadius, FontId, Stroke, TextStyle},
+    epaint::text::{GlyphBitmap, GlyphRasterizer, RasterizedGlyph},
+};
 
 pub(crate) struct Palette {
     pub(crate) bg: Color32,
@@ -139,8 +142,8 @@ pub(crate) mod icon {
     pub const OPEN_EXTERNAL: &str = "\u{eb14}";
     pub const TERMINAL: &str = "\u{ea85}";
     pub const CLEAR: &str = "\u{eabf}";
-    /// Your AI Companion.
-    pub const SPARKLE: &str = "\u{ec10}";
+    /// Notefy AI: `assets/ai.png`, drawn by `ai_icon` (no font has this character).
+    pub const AI: &str = "\u{10f000}";
     pub const GEAR: &str = "\u{eb51}";
     /// GitHub Octicons "git-branch": the graph view.
     pub const GRAPH: &str = "\u{f418}";
@@ -175,4 +178,66 @@ pub(crate) fn install_fonts(ctx: &egui::Context) {
         fonts.families.insert(fam, list);
     }
     ctx.set_fonts(fonts);
+    ctx.add_glyph_rasterizer(ai_icon());
+}
+
+/// Draws `icon::AI` from its picture, in the text's color like any other icon.
+fn ai_icon() -> GlyphRasterizer {
+    let png = eframe::icon_data::from_png_bytes(include_bytes!("../assets/ai.png"))
+        .expect("a bundled picture");
+    GlyphRasterizer::new("notefy-ai-icon", move |r| {
+        if r.cluster != icon::AI {
+            return None;
+        }
+        // larger than the font's icons: its lines are finer
+        let side = (r.font_size_px * 1.4).round().max(1.0);
+        let n = side as usize;
+        let (w, h) = (png.width as usize, png.height as usize);
+        // each pixel is the average of the part of the picture it covers
+        let span = |i: usize, len: usize| i * len / n..((i + 1) * len / n).max(i * len / n + 1);
+        let pixels = (0..n * n).map(|i| {
+            let (xs, ys) = (span(i % n, w), span(i / n, h));
+            let count = (xs.len() * ys.len()) as f32;
+            let alpha = |y: usize| xs.clone().map(move |x| (x, y));
+            let sum: f32 = ys
+                .flat_map(alpha)
+                .map(|(x, y)| f32::from(png.rgba[(y * w + x) * 4 + 3]))
+                .sum();
+            // a little stronger, or the thin lines look faint
+            let a = (sum / count / 255.0).powf(1.0 / 1.6);
+            Color32::from_white_alpha((a * 255.0).round() as u8)
+        });
+        Some(RasterizedGlyph {
+            bitmap: GlyphBitmap {
+                image: egui::ColorImage::new([n, n], pixels.collect()),
+                // around the middle of the text line, 0.36 em above the baseline
+                offset_px: egui::vec2(0.0, (-0.36 * r.font_size_px - side / 2.0).round()),
+                is_color: false,
+            },
+            advance_px: side,
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ai_icon_is_drawn_in_the_middle_of_its_line() {
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let font = FontId::proportional(16.0);
+            let g = ui.fonts_mut(|f| f.layout_no_wrap(icon::AI.into(), font, Color32::WHITE));
+            assert!((g.size().x - 22.0).abs() < 1.0, "{:?}", g.size());
+            let drawn = g.mesh_bounds;
+            assert!((drawn.width() - 22.0).abs() < 1.0, "{drawn:?}");
+            assert!(
+                (drawn.center().y - g.size().y / 2.0).abs() < 1.5,
+                "{drawn:?}"
+            );
+        });
+        out.textures_delta.clear();
+    }
 }
