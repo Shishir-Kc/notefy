@@ -2,7 +2,11 @@
 //! and share links. All network calls run on one worker thread: the UI sends `Job`s and polls
 //! `Event`s. No UI code here.
 
-use crate::{config::config_file, vault::vault_files};
+use crate::{
+    config::config_file,
+    live,
+    vault::{find_image, vault_files},
+};
 use serde_json::Value;
 use std::{
     fs,
@@ -166,7 +170,7 @@ pub(crate) enum Job {
         vault: PathBuf,
         path: PathBuf,
     },
-    /// Upload the note (`Some`) or every vault file (`None`), then create a link for it.
+    /// Upload the note and its images (`Some`) or every vault file (`None`), then create a link for it.
     Share {
         vault: PathBuf,
         path: Option<PathBuf>,
@@ -177,6 +181,13 @@ pub(crate) enum Job {
     },
     ListShares {
         vault: PathBuf,
+    },
+    /// Show `text` on the open pages of these links to the note, before it is saved.
+    Live {
+        vault: PathBuf,
+        path: PathBuf,
+        links: Vec<String>,
+        text: String,
     },
     Unshare {
         vault: PathBuf,
@@ -227,6 +238,8 @@ pub(crate) enum Event {
     },
     /// A link was just created.
     Created(ShareInfo),
+    /// Live text was sent, to this many open pages.
+    Live(u64),
     /// All links of the vault (after listing, creating or deleting).
     Shares(Vec<ShareInfo>),
     /// A download is complete, in this folder.
@@ -315,7 +328,7 @@ impl Api {
                 // shortcut: re-uploads every file on each vault share; compare times first if vaults get big
                 let files = path
                     .clone()
-                    .map_or_else(|| vault_files(&vault), |p| vec![p]);
+                    .map_or_else(|| vault_files(&vault), |p| with_images(&vault, p));
                 let mut events = vec![];
                 for f in &files {
                     events.extend(self.push(&vault, f, false)?);
@@ -342,6 +355,16 @@ impl Api {
                 events
             }
             Job::ListShares { vault } => vec![Event::Shares(self.list(&vault)?)],
+            Job::Live {
+                vault,
+                path,
+                links,
+                text,
+            } => {
+                // a failure isn't told: the note is saved and uploaded as always
+                let send = |id: &String| self.live(&vault, &path, id, &text).unwrap_or(0);
+                vec![Event::Live(links.iter().map(send).sum())]
+            }
             Job::Unshare { vault, id } => {
                 let r = self.call(self.agent.delete(format!("{}/{id}", self.access.shares)))?;
                 check(&r, "Stopping the share", &vault)?;
@@ -400,6 +423,22 @@ impl Api {
         }
         check(&r, "Cloud upload", path)?;
         Ok(None)
+    }
+
+    /// Send a note as it is being typed to one link's open pages; says how many there are.
+    fn live(&self, vault: &Path, path: &Path, id: &str, text: &str) -> Option<u64> {
+        let url = format!(
+            "{}/{id}/live/{}?vault={}",
+            self.access.shares,
+            encode(&rel_key(vault, path)?),
+            encode(&vault_name(vault))
+        );
+        let req = self.agent.post(url).config();
+        // saving waits behind this
+        let req = req.timeout_global(Some(Duration::from_secs(5))).build();
+        let mut r = self.call_body(req, text.as_bytes().to_vec()).ok()?;
+        let reply: Value = serde_json::from_str(&read(&mut r).ok()?).ok()?;
+        reply["watching"].as_u64()
     }
 
     /// The note's web edits, if its cloud copy was last written by a share link.
@@ -600,6 +639,17 @@ impl Api {
     }
 }
 
+/// A note and the images drawn in it.
+fn with_images(vault: &Path, note: PathBuf) -> Vec<PathBuf> {
+    let text = fs::read_to_string(&note).unwrap_or_default();
+    let dir = note.parent().unwrap_or(vault).to_path_buf();
+    let mut files = vec![note];
+    for (_, _, target) in live::images(&text) {
+        files.extend(find_image(vault, &dir, target).filter(|i| !files.contains(i)));
+    }
+    files
+}
+
 fn file_url(base: &str, vault: &Path, path: &Path) -> Result<String, String> {
     let rel =
         rel_key(vault, path).ok_or_else(|| format!("{} is outside the vault", path.display()))?;
@@ -744,6 +794,19 @@ pub(crate) fn mtime_ms(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shared_note_brings_its_images() {
+        let v = std::env::temp_dir().join(format!("notefy-share-{}", std::process::id()));
+        fs::create_dir_all(v.join("sub")).unwrap();
+        for f in ["a.png", "other.png"] {
+            fs::write(v.join(f), "").unwrap();
+        }
+        let note = v.join("sub/n.md");
+        fs::write(&note, "![a](../a.png)\n![a](../a.png)\n![](gone.png)\n").unwrap();
+        assert_eq!(with_images(&v, note.clone()), [note, v.join("a.png")]);
+        fs::remove_dir_all(&v).unwrap();
+    }
 
     #[test]
     fn access_is_checked_and_saved_privately() {

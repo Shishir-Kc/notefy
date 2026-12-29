@@ -36,7 +36,106 @@ pub(crate) struct ShareDialog {
     busy: bool,
 }
 
+/// While someone has the open note's page open, how often it gets what is typed; else, how often
+/// to ask whether someone does.
+const LIVE_EVERY: Duration = Duration::from_millis(300);
+const LIVE_ASK: Duration = Duration::from_secs(3);
+
+/// What the pages of the open note's links show, see `live_update`.
+#[derive(Default)]
+pub(crate) struct Live {
+    /// The vault's links: whole vault or one note.
+    links: Vec<ShareInfo>,
+    note: Option<PathBuf>,
+    /// The text sent last.
+    sent: String,
+    /// Being sent.
+    busy: bool,
+    /// Not before this.
+    next: Option<Instant>,
+}
+
+impl Live {
+    /// The links that show the note `rel`.
+    fn links_to(&self, rel: &str) -> Vec<String> {
+        let shows = |s: &&ShareInfo| s.path.is_empty() || s.path == rel;
+        self.links
+            .iter()
+            .filter(shows)
+            .map(|s| s.id.clone())
+            .collect()
+    }
+}
+
 impl Notefy {
+    /// Learn the vault's links, so that what is typed in shared notes shows on their pages.
+    pub(crate) fn list_links(&mut self) {
+        self.live = Live::default();
+        self.cloud(Job::ListShares {
+            vault: self.vault.clone(),
+        });
+    }
+
+    pub(crate) fn set_live_typing(&mut self, on: bool) {
+        self.live_typing = on;
+        if on {
+            let _ = fs::remove_file(config_file("live_typing_off"));
+        } else {
+            write_config(config_file("live_typing_off"), "");
+        }
+    }
+
+    /// Send the open note to its links' open pages while it is typed; called every frame.
+    pub(crate) fn live_update(&mut self, ctx: &egui::Context) {
+        let off = !self.live_typing || self.cloud.is_none();
+        if off || self.live.links.is_empty() || self.live.busy {
+            return;
+        }
+        let Some(note) = self.current.clone() else {
+            return;
+        };
+        if self.live.note.as_ref() != Some(&note) {
+            self.live.note = Some(note);
+            self.live.sent = self.buffer.clone();
+            return;
+        }
+        if self.live.sent == self.buffer {
+            return;
+        }
+        if let Some(wait) = self
+            .live
+            .next
+            .and_then(|t| t.checked_duration_since(Instant::now()))
+        {
+            ctx.request_repaint_after(wait);
+            return;
+        }
+        self.send_live(note);
+    }
+
+    /// Also called when the open note was saved: whoever opened the page just before that, or
+    /// still has it open when we go on to another note, gets its last words too.
+    pub(crate) fn send_live(&mut self, note: PathBuf) {
+        if !self.live_typing {
+            return;
+        }
+        self.live.sent = self.buffer.clone();
+        let links = self
+            .live
+            .links_to(&cloud::rel_key(&self.vault, &note).unwrap_or_default());
+        // someone else's notes are never uploaded
+        if links.is_empty() || !is_md(&note) || cloud::download_of(&self.vault, &note).is_some() {
+            return;
+        }
+        self.live.busy = true;
+        self.cloud(Job::Live {
+            vault: self.vault.clone(),
+            path: note,
+            links,
+            text: self.buffer.clone(),
+        });
+    }
+
     /// Queue a cloud job (no-op when the cloud isn't configured).
     pub(crate) fn cloud(&self, job: Job) {
         if let Some(c) = &self.cloud {
@@ -84,7 +183,13 @@ impl Notefy {
                     };
                     self.flash(format!("Link copied{code}"));
                 }
+                Event::Live(watching) => {
+                    self.live.busy = false;
+                    let wait = if watching > 0 { LIVE_EVERY } else { LIVE_ASK };
+                    self.live.next = Some(Instant::now() + wait);
+                }
                 Event::Shares(links) => {
+                    self.live.links = links.clone();
                     if let Some(d) = &mut self.share {
                         d.links = Some(links);
                         d.busy = false;
@@ -102,6 +207,7 @@ impl Notefy {
                         d.links.get_or_insert_default();
                     }
                     if e == cloud::REFUSED {
+                        self.live = Live::default();
                         self.cloud = None; // brings the invitation code UI back
                     }
                     self.flash(e);
@@ -428,6 +534,49 @@ pub(crate) fn human(secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_typing_can_be_turned_off() {
+        let dir = std::env::temp_dir().join(format!("notefy-live-{}", std::process::id()));
+        let mut app = Notefy::with_vault(dir.clone());
+        let note = app.current.clone().unwrap();
+        app.live.links = vec![ShareInfo {
+            id: "all".into(),
+            path: String::new(),
+            edit: false,
+            expires: 0,
+            code: String::new(),
+            url: String::new(),
+        }];
+        assert!(app.live_typing); // unless turned off
+        app.set_live_typing(false);
+        assert!(!Notefy::with_vault(dir.clone()).live_typing); // remembered
+        app.send_live(note.clone());
+        assert!(!app.live.busy);
+        app.set_live_typing(true);
+        assert!(Notefy::with_vault(dir.clone()).live_typing);
+        app.send_live(note);
+        assert!(app.live.busy);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn links_that_show_a_note() {
+        let link = |id: &str, path: &str| ShareInfo {
+            id: id.into(),
+            path: path.into(),
+            edit: false,
+            expires: 0,
+            code: String::new(),
+            url: String::new(),
+        };
+        let live = Live {
+            links: vec![link("all", ""), link("a", "sub/a.md"), link("b", "b.md")],
+            ..Default::default()
+        };
+        assert_eq!(live.links_to("sub/a.md"), ["all", "a"]);
+        assert_eq!(live.links_to("c.md"), ["all"]);
+    }
 
     #[test]
     fn expiry_choices_and_labels() {

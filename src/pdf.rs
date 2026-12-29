@@ -15,10 +15,9 @@ use hayro::{
     vello_cpu::color::palette::css::WHITE,
 };
 use std::{
-    fs,
+    fs, io,
     ops::Range,
     panic::{AssertUnwindSafe, catch_unwind},
-    path::PathBuf,
     sync::{
         Arc,
         mpsc::{Receiver, Sender, channel},
@@ -60,9 +59,13 @@ pub(crate) struct Doc {
     pub(crate) rx: Receiver<Event>,
 }
 
-/// Open `path`; `wake` is called after each event (repaint).
+/// Open what `source` gives (called on the worker thread); `wake` is called after each event
+/// (repaint).
 // shortcut: a page that never finishes drawing keeps its thread; needs its own process to be stopped
-pub(crate) fn open(path: PathBuf, wake: impl Fn() + Send + 'static) -> Doc {
+pub(crate) fn open(
+    source: impl FnOnce() -> io::Result<Arc<Vec<u8>>> + Send + 'static,
+    wake: impl Fn() + Send + 'static,
+) -> Doc {
     let (tx, jobs) = channel::<Job>();
     let (out, rx) = channel();
     let work = move || {
@@ -71,8 +74,8 @@ pub(crate) fn open(path: PathBuf, wake: impl Fn() + Send + 'static) -> Doc {
             wake();
             ok
         };
-        let pdf = match fs::read(&path) {
-            Ok(bytes) => safely(|| Pdf::new(Arc::new(bytes))),
+        let pdf = match source() {
+            Ok(bytes) => safely(|| Pdf::new(bytes)),
             Err(e) => {
                 send(Event::Opened(Err(format!("Can't read the file: {e}"))));
                 return;
@@ -305,7 +308,8 @@ mod tests {
     fn opened(name: &str, bytes: &[u8]) -> (Doc, Result<Vec<Vec2>, String>) {
         let f = std::env::temp_dir().join(format!("notefy-{}-{name}", std::process::id()));
         fs::write(&f, bytes).unwrap();
-        let doc = open(f.clone(), || {});
+        let path = f.clone();
+        let doc = open(move || fs::read(path).map(Arc::new), || {});
         let first = doc.rx.recv().unwrap();
         fs::remove_file(f).unwrap();
         match first {

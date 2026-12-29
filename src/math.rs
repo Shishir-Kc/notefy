@@ -12,6 +12,8 @@ const FONT: f32 = 16.0;
 const SCALE: f32 = 1.35;
 /// Transparent margin, so antialiased edges aren't cut.
 const MARGIN: f32 = 1.0;
+/// Most pixels of a formula; RaTeX refuses more than 16.7 million.
+const MAX_PIXELS: f32 = 16e6;
 
 /// A typeset formula: white on transparent, so drawing it can tint it.
 pub struct Formula {
@@ -53,6 +55,7 @@ impl Math {
 fn typeset(ctx: &Context, tex: &str, display: bool) -> Option<Formula> {
     // twice the size on screen keeps formulas sharp in headings
     let density = ctx.pixels_per_point() * 2.0 * SCALE;
+    let max_side = ctx.input(|i| i.max_texture_side) as f32;
     let render = || {
         let options = LayoutOptions {
             style: if display {
@@ -69,6 +72,12 @@ fn typeset(ctx: &Context, tex: &str, display: bool) -> Option<Formula> {
             ..Default::default()
         };
         let list = to_display_list(&layout(&ratex_parser::parse(tex).ok()?, &options));
+        // a very big one is drawn coarser rather than not at all
+        let w = list.width as f32 * FONT + 2.0 * MARGIN;
+        let h = (list.height + list.depth) as f32 * FONT + 2.0 * MARGIN;
+        let density = density
+            .min((max_side - 2.0) / w.max(h))
+            .min((MAX_PIXELS / (w * h)).sqrt());
         let options = RenderOptions {
             font_size: FONT,
             padding: MARGIN,
@@ -83,10 +92,10 @@ fn typeset(ctx: &Context, tex: &str, display: bool) -> Option<Formula> {
         };
         let png = render_to_png(&list, &options).ok()?;
         let img = eframe::icon_data::from_png_bytes(&png).ok()?;
-        Some((list.height as f32, img))
+        Some((list.height as f32, density, img))
     };
     // any user text gets here: a bug in the typesetter must not take unsaved notes down
-    let (height, img) = std::panic::catch_unwind(render).ok()??;
+    let (height, density, img) = std::panic::catch_unwind(render).ok()??;
     let px = [img.width as usize, img.height as usize];
     if px[0].max(px[1]) > ctx.input(|i| i.max_texture_side) {
         return None;
@@ -119,6 +128,8 @@ mod tests {
         for bad in [r"\frac{", r"\nope", "}", r"\left("] {
             assert!(math.get(bad, true).is_none(), "{bad}");
         }
+        // too long for a texture at full sharpness
+        assert!(math.get(&"x+y".repeat(200), false).is_some());
         assert!(Rc::ptr_eq(&x, &math.get("x", false).unwrap())); // cached
     }
 }

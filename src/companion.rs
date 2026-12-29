@@ -53,7 +53,7 @@ impl Access {
     pub(crate) fn about(self) -> &'static str {
         match self {
             Access::Read => "Reads your vault, changes nothing",
-            Access::Edit => "Reads and changes notes in your vault, runs no commands",
+            Access::Edit => "Reads, changes and moves notes in your vault, runs no other commands",
             Access::Ask => "Changes notes, asks before commands or files outside the vault",
             Access::Yolo => "Does anything without asking, commands included",
         }
@@ -81,11 +81,15 @@ impl Access {
             }
             Access::Edit => {
                 "When the user asks, you may create and edit notes (`.md` files) in \
-                the vault; never delete files, never touch anything outside the vault, and run \
-                no commands. Say what you changed, naming each note as a [[wikilink]]."
+                the vault, make folders (`mkdir -p`) and move or rename files and folders (`mv`) \
+                inside it, never onto a file that exists; never delete files, never touch anything \
+                outside the vault, and run no other commands. If a command is refused, say that \
+                this can't be done here. Say what you changed, naming each note as a [[wikilink]]."
             }
             Access::Ask => {
-                "When the user asks, you may create and edit notes in the vault. \
+                "When the user asks, you may create and edit notes in the vault, make \
+                folders (`mkdir -p`) and move files and folders (`mv`, never onto a file that \
+                exists) inside it. \
                 Commands and anything outside the vault wait for the user's approval, which \
                 Notefy asks for; when one is refused, don't try another way around it. Say what \
                 you changed, naming each note as a [[wikilink]]."
@@ -131,7 +135,7 @@ impl Provider {
         }
     }
 
-    fn key(self) -> &'static str {
+    pub(crate) fn key(self) -> &'static str {
         match self {
             Provider::Local => "local",
             Provider::Claude => "claude",
@@ -139,7 +143,7 @@ impl Provider {
         }
     }
 
-    fn from_key(s: &str) -> Option<Self> {
+    pub(crate) fn from_key(s: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|p| p.key() == s)
     }
 
@@ -166,6 +170,9 @@ pub(crate) struct Settings {
     /// Model name, one of `Found::models` (empty = not known yet: the provider's default).
     pub(crate) model: String,
     pub(crate) access: Access,
+    /// Temporary chats: those unused for this many hours are deleted (`None` = chats are kept),
+    /// unless kept (`Keep`).
+    pub(crate) auto_delete: Option<u32>,
 }
 
 impl Default for Settings {
@@ -174,6 +181,7 @@ impl Default for Settings {
             provider: Provider::Claude,
             model: String::new(),
             access: Access::Read,
+            auto_delete: Some(30 * 24),
         }
     }
 }
@@ -193,6 +201,7 @@ impl Settings {
                 "provider" => s.provider = Provider::from_key(v.trim()).unwrap_or(s.provider),
                 "model" => s.model = v.trim().to_string(),
                 "access" => s.access = Access::from_key(v.trim()).unwrap_or(s.access),
+                "auto_delete" => s.auto_delete = parse_hours(v.trim()),
                 _ => {}
             }
         }
@@ -201,16 +210,30 @@ impl Settings {
 
     fn format(&self) -> String {
         format!(
-            "provider = {}\nmodel = {}\naccess = {}\n",
+            "provider = {}\nmodel = {}\naccess = {}\nauto_delete = {}\n",
             self.provider.key(),
             self.model,
-            self.access.key()
+            self.access.key(),
+            self.auto_delete.map_or("off".into(), |h| format!("{h}h"))
         )
     }
 
     pub(crate) fn save(&self) {
         write_config(config_file("companion"), &self.format());
     }
+}
+
+/// `12h` = 12, `30d` or `30` = 720 hours; anything else (`off`, 0) is `None`.
+fn parse_hours(v: &str) -> Option<u32> {
+    let (n, per) = match v.strip_suffix('h') {
+        Some(n) => (n, 1),
+        None => (v.strip_suffix('d').unwrap_or(v), 24),
+    };
+    n.trim()
+        .parse::<u32>()
+        .ok()
+        .map(|n| n.saturating_mul(per))
+        .filter(|h| *h > 0)
 }
 
 /// Which providers this computer has.
@@ -437,18 +460,8 @@ pub(crate) struct Running {
 impl Running {
     /// Answer Claude Code's permission request `id` (`Event::Permission`).
     pub(crate) fn answer(&self, id: &str, allow: bool, input: &Value) {
-        let response = if allow {
-            json!({"behavior": "allow", "updatedInput": input})
-        } else {
-            json!({"behavior": "deny", "message": "The user said no."})
-        };
-        let line = json!({"type": "control_response", "response":
-            {"subtype": "success", "request_id": id, "response": response}});
-        if let Ok(mut i) = self.input.lock()
-            && let Some(i) = i.as_mut()
-        {
-            let _ = writeln!(i, "{line}").and_then(|_| i.flush());
-        }
+        let why = "The user said no.";
+        respond(&self.input, id, allow.then_some(input), why);
     }
 
     pub(crate) fn stop(&self) {
@@ -536,6 +549,16 @@ fn prompt(a: &Ask, with_system: bool) -> String {
             a.vault.display()
         ));
     }
+    // a follow-up continues the conversation, whose rules may be another mode's
+    if a.session.is_some() && a.provider != Provider::Local {
+        p.push_str(&format!(
+            "(Notefy's mode is now: {} Earlier rules no longer apply.)\n\n",
+            a.access.rules()
+        ));
+    }
+    if a.provider == Provider::OpenCode && matches!(a.access, Access::Edit | Access::Ask) {
+        p.push_str(&format!("({OPENCODE_FILE_OPS})\n\n"));
+    }
     if let Some(n) = &a.open_note {
         p.push_str(&format!("(The note open in Notefy is `{n}`.)\n\n"));
     }
@@ -604,33 +627,32 @@ pub(crate) fn claude_args(model: &str, session: Option<&str>, access: Access) ->
     ]
     .map(String::from)
     .to_vec();
-    // `acceptEdits` approves edits inside the working folder (the vault), but also file commands
-    // there (`rm`, `mv`): only where there is no Bash. Ask allows edits by rule instead.
+    // never `acceptEdits` where there is Bash: it approves `rm` in the working folder (the vault).
+    // Edits, `mkdir` and `mv` are allowed by rule instead, which keeps them in the vault.
     let mode: &[&str] = match access {
         Access::Read => &[
             "--tools",
             "Read,Glob,Grep",
             "--allowedTools",
-            "Read,Glob,Grep",
+            "Read(./**)",
             "--permission-mode",
             "dontAsk",
         ],
+        // Claude Code holds `mkdir`/`mv` rules to the working folder; `-n` never matches a rule
         Access::Edit => &[
             "--tools",
-            "Read,Glob,Grep,Edit,Write",
+            "Read,Glob,Grep,Edit,Write,Bash",
             "--allowedTools",
-            "Read,Glob,Grep",
+            "Read(./**),Edit(./**),Bash(mkdir:*),Bash(mv:*)",
             "--permission-mode",
-            "acceptEdits",
-            "--permission-prompts",
-            "none",
+            "dontAsk",
         ],
         // the rest asks Notefy: `control_request`s on stdout, answered on stdin
         Access::Ask => &[
             "--permission-mode",
             "manual",
             "--allowedTools",
-            "Edit(./**),Write(./**)",
+            "Edit(./**),Bash(mkdir:*),Bash(mv:*)",
             "--permission-prompt-tool",
             "stdio",
         ],
@@ -669,15 +691,8 @@ pub(crate) fn opencode_config(vault: &Path, access: Access) -> String {
     } else {
         "allow"
     };
-    // `opencode run` refuses whatever would ask (it can't show a prompt): in Ask mode
-    // only these commands run. shortcut: no Allow card for OpenCode, upgrade via `opencode acp`
-    let bash = match access {
-        Access::Ask => json!({
-            "*": "ask", "ls*": "allow", "pwd": "allow", "wc *": "allow",
-            "head *": "allow", "tail *": "allow", "cat *": "allow",
-        }),
-        _ => json!("deny"),
-    };
+    // `opencode run` can't ask, and a command's paths aren't held to the vault (`cat ~/.ssh/…`):
+    // no commands but in YOLO. shortcut: no Allow card for OpenCode, upgrade via `opencode acp`
     let fetch = if access == Access::Ask { "ask" } else { "deny" };
     let permission = if access == Access::Yolo {
         json!({"*": "allow", "external_directory": {"*": "allow"}})
@@ -691,7 +706,7 @@ pub(crate) fn opencode_config(vault: &Path, access: Access) -> String {
             "edit": edit,
             "write": edit,
             "patch": edit,
-            "bash": bash,
+            "bash": "deny",
             "webfetch": fetch,
             "websearch": fetch,
             "codesearch": "deny",
@@ -822,6 +837,21 @@ fn ask_agent(
                 _ => parse_opencode(&line, &a.vault),
             };
             for e in events {
+                // files outside the vault are refused here, never asked about
+                if let Event::Permission {
+                    id, tool, input: i, ..
+                } = &e
+                    && tool != "Bash"
+                    && outside_vault(tool, i, &a.vault)
+                {
+                    respond(input, id, None, "Only files inside the vault are allowed.");
+                    let mut what = activity(tool, i, &a.vault);
+                    what.push_str(" (refused)");
+                    if !send(Event::Activity(what)) {
+                        return Ok(());
+                    }
+                    continue;
+                }
                 finished |= matches!(e, Event::Done(_));
                 failed |= matches!(e, Event::Failed(_));
                 if finished || failed {
@@ -848,6 +878,294 @@ fn ask_agent(
             Ok(())
         }
         _ => Err(last_lines(&errors).unwrap_or_else(|| format!("{name} stopped with an error"))),
+    }
+}
+
+/// Answer Claude Code's permission request `id`: allow with `input`, or deny saying `why`.
+fn respond(stdin: &Mutex<Option<ChildStdin>>, id: &str, allow: Option<&Value>, why: &str) {
+    let response = match allow {
+        Some(input) => json!({"behavior": "allow", "updatedInput": input}),
+        None => json!({"behavior": "deny", "message": why}),
+    };
+    let line = json!({"type": "control_response", "response":
+        {"subtype": "success", "request_id": id, "response": response}});
+    if let Ok(mut i) = stdin.lock()
+        && let Some(i) = i.as_mut()
+    {
+        let _ = writeln!(i, "{line}").and_then(|_| i.flush());
+    }
+}
+
+/// Does this file tool call reach outside the vault? Paths are judged as written (`..`
+/// resolved), relative ones from the vault, where Claude Code runs.
+fn outside_vault(tool: &str, input: &Value, vault: &Path) -> bool {
+    let mut keys = vec!["file_path", "filePath", "path", "notebook_path"];
+    if tool == "Glob" {
+        keys.push("pattern");
+    }
+    let norm = |p: &Path| -> PathBuf {
+        let mut out = PathBuf::new();
+        for c in p.components() {
+            match c {
+                std::path::Component::ParentDir => {
+                    out.pop();
+                }
+                std::path::Component::CurDir => {}
+                c => out.push(c),
+            }
+        }
+        out
+    };
+    let vault = norm(vault);
+    keys.iter()
+        .filter_map(|k| input.get(*k).and_then(Value::as_str))
+        .filter(|p| !p.is_empty())
+        .any(|p| {
+            let p = p.strip_prefix('~').map_or(PathBuf::from(p), |rest| {
+                crate::config::home().join(rest.trim_start_matches(['/', '\\']))
+            });
+            !norm(&vault.join(p)).starts_with(&vault)
+        })
+}
+
+/// OpenCode can't be kept to the vault when it runs commands, so instead of `mkdir` and `mv` it
+/// writes these lines and Notefy shows each as a card the user approves (`take_file_ops`).
+const OPENCODE_FILE_OPS: &str = "Commands don't run here. To make a folder or to move a file or \
+folder, put each on its own line in your answer, paths relative to the vault, and Notefy asks \
+the user to approve it:\n`notefy-folder: <new folder>`\n`notefy-move: <file or folder> -> \
+<folder it goes into, `.` for the vault itself>`\nThey happen only after you have answered, so \
+don't check for them; say what you asked for.";
+
+/// A folder or move the AI asked for (OpenCode), done by Notefy once the user approves.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum FileOp {
+    /// Make this folder (and the ones above it).
+    Folder(String),
+    /// Move `.0` into the folder `.1` (`.` = the vault).
+    Move(String, String),
+}
+
+/// Take the `notefy-folder:` / `notefy-move:` lines out of an answer.
+pub(crate) fn take_file_ops(answer: &mut String) -> Vec<FileOp> {
+    let mut ops = vec![];
+    let mut kept = vec![];
+    for line in answer.lines() {
+        let l = line.trim().trim_matches('`').trim();
+        let op = if let Some(p) = l.strip_prefix("notefy-folder:") {
+            Some(FileOp::Folder(p.trim().into()))
+        } else {
+            l.strip_prefix("notefy-move:")
+                .and_then(|m| m.split_once("->"))
+                .map(|(a, b)| FileOp::Move(a.trim().into(), b.trim().into()))
+        };
+        match op {
+            Some(op) => ops.push(op),
+            None => kept.push(line),
+        }
+    }
+    if !ops.is_empty() {
+        *answer = kept.join("\n");
+    }
+    ops
+}
+
+/// `rel` in the vault, or `None` if it would leave it, or touch a hidden file or folder
+/// (`.notefy`, `.git`). `.` is the vault itself. Judged by the words only: `vault_holds`
+/// checks where it really is.
+pub(crate) fn in_vault(vault: &Path, rel: &str) -> Option<PathBuf> {
+    let rel = rel
+        .trim()
+        .trim_matches(['"', '\''])
+        .trim_end_matches(['/', '\\']);
+    if rel == "." || rel.is_empty() {
+        return Some(vault.to_path_buf());
+    }
+    let p = Path::new(rel);
+    let plain = p.components().all(|c| match c {
+        std::path::Component::Normal(n) => !n.to_string_lossy().starts_with('.'),
+        _ => false,
+    });
+    plain.then(|| vault.join(p))
+}
+
+/// Where this vault's chats are kept: one JSON file each, named by when it started (ms).
+fn chats_dir(vault: &Path) -> PathBuf {
+    vault.join(".notefy/companion/chats")
+}
+
+/// How long a chat, or the chats of a session, are kept after they were last used.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Keep {
+    Forever,
+    Hours(u32),
+}
+
+impl Keep {
+    /// `"forever"`, `"<hours>h"` (a bare number is days), or `null` (= the default).
+    fn to_json(k: Option<Keep>) -> Value {
+        match k {
+            None => Value::Null,
+            Some(Keep::Forever) => "forever".into(),
+            Some(Keep::Hours(h)) => format!("{h}h").into(),
+        }
+    }
+
+    fn from_json(v: &Value) -> Option<Keep> {
+        if v == "forever" {
+            return Some(Keep::Forever);
+        }
+        let text = v.as_u64().map(|d| d.to_string());
+        parse_hours(v.as_str().or(text.as_deref())?).map(Keep::Hours)
+    }
+}
+
+/// A kept chat, as the history lists it.
+#[derive(Clone, Debug)]
+pub(crate) struct ChatInfo {
+    pub(crate) id: String,
+    pub(crate) title: String,
+    /// The session (the user's group of chats) it is in.
+    pub(crate) group: Option<String>,
+    /// Its own keep, over its session's and the default.
+    pub(crate) keep: Option<Keep>,
+    /// When it was last used (its file's time).
+    pub(crate) used: std::time::SystemTime,
+}
+
+/// Keep chat `id`: `{"title", "provider", "session", "turns"}`, with the `keep` and `group` the
+/// user gave it (`set_chat`).
+pub(crate) fn save_chat(vault: &Path, id: &str, chat: &Value) -> std::io::Result<()> {
+    let dir = chats_dir(vault);
+    fs::create_dir_all(&dir)?;
+    let mut chat = chat.clone();
+    if let Some(old) = load_chat(vault, id) {
+        for k in ["keep", "group"] {
+            chat[k] = old[k].clone();
+        }
+    }
+    fs::write(dir.join(format!("{id}.json")), chat.to_string())
+}
+
+/// Chat `id` of this vault, as `save_chat` kept it.
+pub(crate) fn load_chat(vault: &Path, id: &str) -> Option<Value> {
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let text = fs::read_to_string(chats_dir(vault).join(format!("{id}.json"))).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// Set how long chat `id` is kept (`None` = like its session) or its session (`None` = none).
+pub(crate) fn set_chat(
+    vault: &Path,
+    id: &str,
+    keep: Option<Option<Keep>>,
+    group: Option<Option<&str>>,
+) -> std::io::Result<()> {
+    let mut chat = load_chat(vault, id).ok_or(std::io::ErrorKind::NotFound)?;
+    if let Some(k) = keep {
+        chat["keep"] = Keep::to_json(k);
+    }
+    if let Some(g) = group {
+        chat["group"] = g.map_or(Value::Null, Value::from);
+    }
+    fs::write(
+        chats_dir(vault).join(format!("{id}.json")),
+        chat.to_string(),
+    )
+}
+
+pub(crate) fn delete_chat(vault: &Path, id: &str) -> std::io::Result<()> {
+    if load_chat(vault, id).is_none() {
+        return Err(std::io::ErrorKind::NotFound.into());
+    }
+    fs::remove_file(chats_dir(vault).join(format!("{id}.json")))
+}
+
+/// The user's sessions (named groups of chats), in order, with how long each keeps its chats
+/// (`None` = like chats outside one).
+pub(crate) fn load_sessions(vault: &Path) -> Vec<(String, Option<Keep>)> {
+    let path = vault.join(".notefy/companion/sessions.json");
+    let v: Value = fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| Some((s["name"].as_str()?.to_string(), Keep::from_json(&s["keep"]))))
+        .collect()
+}
+
+pub(crate) fn save_sessions(
+    vault: &Path,
+    sessions: &[(String, Option<Keep>)],
+) -> std::io::Result<()> {
+    let v: Vec<Value> = sessions
+        .iter()
+        .map(|(n, k)| json!({"name": n, "keep": Keep::to_json(*k)}))
+        .collect();
+    let dir = vault.join(".notefy/companion");
+    fs::create_dir_all(&dir)?;
+    fs::write(dir.join("sessions.json"), Value::from(v).to_string())
+}
+
+/// Is a chat unused for `age_hours` past its time? Its own keep counts, else its session's, else
+/// the default hours (`None` = temporary chats are off).
+pub(crate) fn expired(
+    own: Option<Keep>,
+    session: Option<Keep>,
+    default: Option<u32>,
+    age_hours: u64,
+) -> bool {
+    match own.or(session).or(default.map(Keep::Hours)) {
+        Some(Keep::Hours(h)) => age_hours >= h as u64,
+        _ => false,
+    }
+}
+
+/// This vault's chats, last used first. Those past their time (`expired`, `default` hours)
+/// are deleted first.
+pub(crate) fn list_chats(vault: &Path, default: Option<u32>) -> Vec<ChatInfo> {
+    let sessions = load_sessions(vault);
+    let now = std::time::SystemTime::now();
+    let mut out: Vec<ChatInfo> = fs::read_dir(chats_dir(vault))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let id = name.strip_suffix(".json")?;
+            let chat = load_chat(vault, id)?;
+            let used = e.metadata().and_then(|m| m.modified()).unwrap_or(now);
+            let info = ChatInfo {
+                id: id.to_string(),
+                title: chat["title"].as_str()?.to_string(),
+                group: chat["group"].as_str().map(Into::into),
+                keep: Keep::from_json(&chat["keep"]),
+                used,
+            };
+            let of_session = sessions
+                .iter()
+                .find(|s| Some(&s.0) == info.group.as_ref())
+                .and_then(|s| s.1);
+            let age = now.duration_since(used).map_or(0, |d| d.as_secs() / 3600);
+            if expired(info.keep, of_session, default, age) {
+                let _ = fs::remove_file(e.path());
+                return None;
+            }
+            Some(info)
+        })
+        .collect();
+    out.sort_by_key(|c| std::cmp::Reverse(c.used));
+    out
+}
+
+/// Is `p` really in the vault, symlinks followed? (It must exist.)
+pub(crate) fn vault_holds(vault: &Path, p: &Path) -> bool {
+    match (vault.canonicalize(), p.canonicalize()) {
+        (Ok(v), Ok(p)) => p.starts_with(v),
+        _ => false,
     }
 }
 
@@ -1314,7 +1632,7 @@ pub(crate) fn save_answer(
     fs::create_dir_all(&dir)?;
     let base = note_name(question);
     let body = format!(
-        "# {}\n\n{}\n\n*From Your AI Companion ({}).*\n",
+        "# {}\n\n{}\n\n*From Notefy AI ({}).*\n",
         question.lines().next().unwrap_or("").trim(),
         answer.trim(),
         by.label()
@@ -1360,8 +1678,24 @@ mod tests {
             provider: Provider::OpenCode,
             model: "anthropic/claude-sonnet-5".into(),
             access: Access::Ask,
+            auto_delete: Some(12),
         };
         assert_eq!(Settings::parse(&s.format()), s);
+        let off = Settings {
+            auto_delete: None,
+            ..Settings::default()
+        };
+        assert_eq!(Settings::parse(&off.format()), off);
+        assert_eq!(Settings::default().auto_delete, Some(720));
+        for (text, hours) in [
+            ("30", Some(720)),
+            ("2d", Some(48)),
+            ("5h", Some(5)),
+            ("off", None),
+            ("0", None),
+        ] {
+            assert_eq!(parse_hours(text), hours, "{text}");
+        }
         assert_eq!(Settings::parse("provider = nope\n"), Settings::default());
     }
 
@@ -1386,17 +1720,23 @@ mod tests {
         let a = claude_args("", None, Access::Read);
         assert_eq!(after(&a, "--tools"), "Read,Glob,Grep");
         assert_eq!(after(&a, "--permission-mode"), "dontAsk");
-        // edit: notes in the vault (acceptEdits = the working folder), nothing to run, no prompt
+        // edit: notes, folders and moves in the vault by rule, the rest refused (no acceptEdits:
+        // with Bash it runs `rm` unasked)
         let a = claude_args("", None, Access::Edit);
-        assert_eq!(after(&a, "--tools"), "Read,Glob,Grep,Edit,Write");
-        assert_eq!(after(&a, "--permission-mode"), "acceptEdits");
-        assert_eq!(after(&a, "--permission-prompts"), "none");
+        assert_eq!(
+            after(&a, "--allowedTools"),
+            "Read(./**),Edit(./**),Bash(mkdir:*),Bash(mv:*)"
+        );
+        assert_eq!(after(&a, "--permission-mode"), "dontAsk");
         // ask: edits in the vault by rule, the rest comes to Notefy (not acceptEdits: it runs
         // `rm` without asking)
         let a = claude_args("", None, Access::Ask);
         assert_eq!(after(&a, "--permission-prompt-tool"), "stdio");
         assert_eq!(after(&a, "--permission-mode"), "manual");
-        assert_eq!(after(&a, "--allowedTools"), "Edit(./**),Write(./**)");
+        assert_eq!(
+            after(&a, "--allowedTools"),
+            "Edit(./**),Bash(mkdir:*),Bash(mv:*)"
+        );
         // only YOLO skips permissions
         for m in [Access::Read, Access::Edit, Access::Ask] {
             assert!(!claude_args("", None, m).contains(&"bypassPermissions".into()));
@@ -1461,6 +1801,158 @@ mod tests {
     }
 
     #[test]
+    fn file_ops_are_taken_and_kept_in_the_vault() {
+        let mut a = "Done.\nnotefy-folder: Physics/Waves\n`notefy-move: A.md -> Physics`\n\
+                     notefy-move: Old -> .\nBye."
+            .to_string();
+        let ops = take_file_ops(&mut a);
+        assert_eq!(a, "Done.\nBye.");
+        assert_eq!(
+            ops,
+            [
+                FileOp::Folder("Physics/Waves".into()),
+                FileOp::Move("A.md".into(), "Physics".into()),
+                FileOp::Move("Old".into(), ".".into()),
+            ]
+        );
+        let mut plain = "No ops here.".to_string();
+        assert!(take_file_ops(&mut plain).is_empty());
+
+        let v = Path::new("/n");
+        assert_eq!(
+            in_vault(v, "Physics/A.md"),
+            Some(PathBuf::from("/n/Physics/A.md"))
+        );
+        assert_eq!(in_vault(v, "."), Some(PathBuf::from("/n")));
+        assert_eq!(
+            in_vault(v, "\"My Notes/\""),
+            Some(PathBuf::from("/n/My Notes"))
+        );
+        for bad in [
+            "../x",
+            "/etc",
+            "a/../../x",
+            ".notefy/tasks.md",
+            "a/.git",
+            "./a",
+        ] {
+            assert_eq!(in_vault(v, bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn chats_are_kept_per_vault() {
+        let v = std::env::temp_dir().join(format!("notefy-chats-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&v);
+        assert!(list_chats(&v, Some(30)).is_empty());
+        save_chat(&v, "1700000000000", &json!({"title": "Old"})).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        save_chat(&v, "1800000000000", &json!({"title": "New", "turns": []})).unwrap();
+        fs::write(chats_dir(&v).join("../x.json"), "{}").unwrap(); // not a chat
+        let titles = |v: &Path| -> Vec<String> {
+            list_chats(v, Some(30))
+                .into_iter()
+                .map(|c| c.title)
+                .collect()
+        };
+        assert_eq!(titles(&v), ["New", "Old"]);
+        assert_eq!(load_chat(&v, "1800000000000").unwrap()["turns"], json!([]));
+        assert!(list_chats(&v.join("other"), Some(30)).is_empty());
+        assert!(load_chat(&v, "../x").is_none());
+
+        // its keep and session survive the next answer
+        set_chat(
+            &v,
+            "1700000000000",
+            Some(Some(Keep::Forever)),
+            Some(Some("Physics")),
+        )
+        .unwrap();
+        save_chat(&v, "1700000000000", &json!({"title": "Old", "turns": [1]})).unwrap();
+        let old = list_chats(&v, Some(30))
+            .into_iter()
+            .find(|c| c.title == "Old")
+            .unwrap();
+        assert_eq!(
+            (old.keep, old.group.as_deref()),
+            (Some(Keep::Forever), Some("Physics"))
+        );
+
+        save_sessions(
+            &v,
+            &[
+                ("Physics".into(), Some(Keep::Hours(7))),
+                ("Misc".into(), None),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            load_sessions(&v)[0],
+            ("Physics".into(), Some(Keep::Hours(7)))
+        );
+        delete_chat(&v, "1800000000000").unwrap();
+        assert_eq!(titles(&v), ["Old"]);
+
+        // unused for 40 days: deleted, unless kept or auto-delete is off
+        let age = |id: &str| {
+            let f = fs::File::options()
+                .write(true)
+                .open(chats_dir(&v).join(format!("{id}.json")));
+            let then = std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 86400);
+            f.unwrap().set_modified(then).unwrap();
+        };
+        save_chat(&v, "1900000000000", &json!({"title": "Stale"})).unwrap();
+        age("1900000000000");
+        age("1700000000000"); // "Old", kept forever
+        assert_eq!(list_chats(&v, None).len(), 2);
+        assert_eq!(titles(&v), ["Old"]);
+        assert!(load_chat(&v, "1900000000000").is_none());
+        let _ = fs::remove_dir_all(&v);
+    }
+
+    #[test]
+    fn chats_expire_by_their_keep() {
+        let d = Some(30 * 24);
+        assert!(!expired(None, None, d, 719));
+        assert!(expired(None, None, d, 720));
+        assert!(!expired(None, None, None, 99999)); // temporary chats off
+        assert!(!expired(None, Some(Keep::Forever), d, 99999)); // its session is kept
+        assert!(expired(None, Some(Keep::Hours(12)), d, 12));
+        assert!(!expired(
+            Some(Keep::Hours(90 * 24)),
+            Some(Keep::Hours(7)),
+            d,
+            60 * 24
+        )); // its own wins
+        assert!(!expired(Some(Keep::Forever), None, d, 99999));
+        assert!(expired(Some(Keep::Hours(5)), None, None, 6)); // its own time, even with it off
+        assert_eq!(Keep::from_json(&json!(2)), Some(Keep::Hours(48))); // days, as kept before
+        assert_eq!(
+            Keep::from_json(&Keep::to_json(Some(Keep::Hours(5)))),
+            Some(Keep::Hours(5))
+        );
+    }
+
+    #[test]
+    fn file_tools_stay_in_the_vault() {
+        let v = Path::new("/home/u/notes");
+        let out = |tool, input: Value| outside_vault(tool, &input, v);
+        assert!(!out("Read", json!({"file_path": "/home/u/notes/A.md"})));
+        assert!(!out("Read", json!({"file_path": "Physics/A.md"})));
+        assert!(!out("Grep", json!({"pattern": "x"})));
+        assert!(out("Read", json!({"file_path": "/etc/passwd"})));
+        assert!(out("Read", json!({"file_path": "../secret.txt"})));
+        assert!(out(
+            "Read",
+            json!({"file_path": "/home/u/notes/../.ssh/id"})
+        ));
+        assert!(out("Read", json!({"file_path": "~/.ssh/id"})));
+        assert!(out("Grep", json!({"pattern": "x", "path": "/"})));
+        assert!(out("Glob", json!({"pattern": "/home/**"})));
+        assert!(out("Write", json!({"file_path": "/home/u/notes2/A.md"})));
+    }
+
+    #[test]
     fn opencode_is_read_only() {
         let v: Value =
             serde_json::from_str(&opencode_config(Path::new("/home/u/notes"), Access::Read))
@@ -1477,16 +1969,13 @@ mod tests {
             assert_eq!(outside["*"], "deny");
             assert_eq!(outside["/home/u/notes/*"], "allow");
         }
-        // edit: notes in the vault, no commands; ask: only the harmless ones; yolo: anything
+        // edit and ask: notes in the vault, no commands; yolo: anything
         let cfg = |m| serde_json::from_str::<Value>(&opencode_config(Path::new("/n"), m)).unwrap();
         let p = &cfg(Access::Edit)["agent"]["notefy"]["permission"];
         assert_eq!((&p["edit"], &p["bash"]), (&json!("allow"), &json!("deny")));
         assert_eq!(p["external_directory"]["*"], "deny");
         let p = &cfg(Access::Ask)["agent"]["notefy"]["permission"];
-        assert_eq!(
-            (&p["bash"]["*"], &p["bash"]["cat *"]),
-            (&json!("ask"), &json!("allow"))
-        );
+        assert_eq!(p["bash"], "deny");
         assert_eq!(p["external_directory"]["*"], "deny");
         assert_eq!(cfg(Access::Yolo)["permission"]["*"], "allow");
         assert!(opencode_args("", None, Access::Yolo).contains(&"--auto".into()));

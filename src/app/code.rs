@@ -248,7 +248,11 @@ impl Notefy {
             ));
             // buttons on the header's right, each on a little square of its own
             let mut x = header.right() - 10.0 - BTN;
+            let exporting = self.exporting;
             let mut button = |ui: &mut egui::Ui, icon: &str, tip: &str| {
+                if exporting {
+                    return false; // no use on paper
+                }
                 let r =
                     Rect::from_min_size(pos2(x, header.center().y - BTN / 2.0), Vec2::splat(BTN));
                 x -= BTN + 6.0;
@@ -309,7 +313,7 @@ impl Notefy {
             );
             let clear =
                 Rect::from_center_size(pos2(top.right() - 16.0, top.center().y), Vec2::splat(20.0));
-            if button_at(ui, clear, icon::CLOSE, "Clear output", false).clicked() {
+            if !exporting && button_at(ui, clear, icon::CLOSE, "Clear output", false).clicked() {
                 action = Some(CodeAction::Clear(file.clone()));
             }
             let mut keys = vec![];

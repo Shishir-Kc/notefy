@@ -106,6 +106,9 @@ impl Notefy {
             );
             // version first, so a long vault name gives way to it
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if icon_button(ui, icon::GEAR, "Settings", self.settings_open).clicked() {
+                    self.settings_open = true;
+                }
                 let version = concat!("v", env!("CARGO_PKG_VERSION"));
                 ui.label(RichText::new(version).size(11.0).color(p.muted));
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -123,13 +126,43 @@ impl Notefy {
 
     fn files_view(&mut self, ui: &mut egui::Ui) {
         let p = self.pal();
+        // Vault | Chat history, while Notefy AI's tab is open
+        let ai = self.view() == Some(View::Companion);
+        let w = ui.available_width() - 16.0;
+        if ai {
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for (label, chats) in [("Vault", false), ("Chat history", true)] {
+                    let on = self.side_chats == chats;
+                    let text =
+                        RichText::new(label)
+                            .size(13.0)
+                            .color(if on { p.text } else { p.muted });
+                    let b = egui::Button::new(text)
+                        .fill(if on { p.surface } else { Color32::TRANSPARENT })
+                        .stroke(Stroke::NONE)
+                        .corner_radius(6.0)
+                        .min_size(egui::vec2((w - 4.0) / 2.0, 28.0));
+                    if ui.add(b).clicked() {
+                        self.side_chats = chats;
+                    }
+                }
+            });
+        }
+        if ai && self.side_chats {
+            ui.add_space(4.0);
+            self.companion_history(ui);
+            return;
+        }
         // toolbar, centred like Obsidian's
         let w = ui.available_width();
         ui.allocate_ui_with_layout(
             egui::vec2(w, 40.0),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
-                let icons = 7.0;
+                let icons = if self.beta { 8.0 } else { 7.0 };
                 ui.add_space(((w - icons * ICON_BTN - (icons - 1.0) * 4.0) / 2.0).max(0.0));
                 if icon_button(ui, icon::NEW_NOTE, "New note (Ctrl+N)", false).clicked() {
                     self.new_note();
@@ -157,7 +190,7 @@ impl Notefy {
                     self.open_view(View::Todo);
                 }
                 let ai = self.view() == Some(View::Companion);
-                if icon_button(ui, icon::SPARKLE, "Your AI Companion", ai).clicked() {
+                if self.beta && icon_button(ui, icon::AI, "Notefy AI", ai).clicked() {
                     self.open_view(View::Companion);
                 }
                 let any_open = !self.expanded.is_empty();

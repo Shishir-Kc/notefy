@@ -1,6 +1,6 @@
 [package]
 name = "notefy"
-version = "0.8.3"
+version = "0.9.0"
 edition = "2024"
 
 [dependencies]
@@ -17,6 +17,10 @@ ratex-types = "0.1.16"
 serde_json = "1"
 ureq = "3"
 hayro = "0.9"
+# images in notes; already built for the clipboard
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+# compresses exported PDFs; already built for hayro
+flate2 = "1"
 # pictures of websites: both already built for hayro / fastembed
 base64 = "0.22"
 zune-jpeg = "0.5"

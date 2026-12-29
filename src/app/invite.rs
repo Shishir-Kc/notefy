@@ -24,6 +24,7 @@ impl Notefy {
         let ctx = ctx.clone();
         self.cloud = Cloud::from_config(move || ctx.request_repaint());
         self.list_reviews();
+        self.list_links();
     }
 
     pub(crate) fn invite_dialog(&mut self, ctx: &egui::Context) {
